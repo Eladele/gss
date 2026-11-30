@@ -7,10 +7,11 @@ import {
   creerCompte,
   modifierCompte,
   reinitialiserMotDePasse,
+  definirCompteActif,
   type CompteUtilisateur,
   type IdentifiantsAdmin,
 } from '@/lib/supabaseService';
-import { Copy, KeyRound, Lock, Plus, Search, ShieldCheck, UserCog, Users } from 'lucide-react';
+import { Ban, CheckCircle2, Copy, KeyRound, Lock, Plus, Search, ShieldCheck, UserCog, Users } from 'lucide-react';
 
 const ROLE_LABEL: Record<Role, string> = {
   admin: 'Administrateur',
@@ -169,6 +170,25 @@ export default function UtilisateursPage() {
     }
   };
 
+  const basculerActif = async (c: CompteUtilisateur) => {
+    if (!creds) return;
+    const desactiver = c.actif;
+    const question = desactiver
+      ? `Désactiver ${c.name} ? Le compte ne pourra plus se connecter et ne recevra plus de notifications. Ses fiches et son historique sont gardés ; vous pourrez le réactiver.`
+      : `Activer ${c.name} ? Le compte pourra de nouveau se connecter avec son mot de passe.`;
+    if (!window.confirm(question)) return;
+    setBusy(true);
+    try {
+      await definirCompteActif(creds, c.id, !desactiver);
+      showToast(desactiver ? `${c.name} : compte désactivé` : `${c.name} : compte activé`, 'success');
+      await recharger(creds);
+    } catch (e) {
+      showToast(errText(e), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copier = async (texte: string) => {
     try {
       await navigator.clipboard.writeText(texte);
@@ -216,7 +236,7 @@ export default function UtilisateursPage() {
         <button
           type="button"
           onClick={() => ouvrirModification(c)}
-          disabled={verrouille}
+          disabled={verrouille || !c.actif}
           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-40"
         >
           <UserCog className="w-3.5 h-3.5" /> Rôle / équipe
@@ -224,19 +244,33 @@ export default function UtilisateursPage() {
         <button
           type="button"
           onClick={() => setAReinitialiser(c)}
-          disabled={verrouille}
+          disabled={verrouille || !c.actif}
           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-40"
         >
           <KeyRound className="w-3.5 h-3.5" /> Mot de passe
+        </button>
+        <button
+          type="button"
+          onClick={() => basculerActif(c)}
+          disabled={verrouille || busy || c.id === user.id}
+          title={c.id === user.id ? 'Vous ne pouvez pas désactiver votre propre compte' : undefined}
+          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border disabled:opacity-40 ${
+            c.actif ? 'border-red-200 text-red-700 hover:bg-red-50' : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+          }`}
+        >
+          {c.actif ? <Ban className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />} {c.actif ? 'Désactiver' : 'Activer'}
         </button>
       </div>
     );
   };
 
   const Badge = ({ c }: { c: CompteUtilisateur }) => (
-    <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap ${ROLE_STYLE[c.role] ?? 'bg-slate-100 text-slate-700'}`}>
-      {ROLE_LABEL[c.role] ?? c.role}
-      {c.superadmin ? ' · super-admin' : ''}
+    <span className="inline-flex flex-wrap gap-1">
+      <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap ${ROLE_STYLE[c.role] ?? 'bg-slate-100 text-slate-700'}`}>
+        {ROLE_LABEL[c.role] ?? c.role}
+        {c.superadmin ? ' · super-admin' : ''}
+      </span>
+      {!c.actif && <span className="px-2 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap bg-red-100 text-red-700">Désactivé</span>}
     </span>
   );
 

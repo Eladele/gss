@@ -250,17 +250,18 @@ export function isHorsDelai(s: Situation): boolean {
 
 // ─── Classification fine à 3 tranches (Moins24H / Dans délai / Hors délai) ─────
 // Utilisée pour les rapports "% dans les délais" par ville/type (façon Huawei/
-// Mauritel) : distingue les situations réglées "très vite" (même jour ouvré,
-// calcDelai===0) de celles simplement "dans les délais" (au-delà mais sous le
-// seuil). Pour DRG (seuil déjà à 24h/1j), il n'y a pas de place pour une tranche
-// "Moins24H" distincte de "Dans délai" — le rapport DRG reste donc binaire
-// (voir statsByVille, inchangé) ; cette fonction sert aux types Installation/CST.
+// Mauritel) pour les installations (seuil 48 h = 2 jours ouvrés) :
+//   Moins 24 h = 0 ou 1 jour ouvré (même jour ou jour ouvré suivant : 24 h = 1 jour, comme le
+//                seuil DRG et le barème des points « installation en 24 h »)
+//   Dans délai = 2 jours ouvrés · Hors délai = plus de 2 jours ouvrés.
+// Dimanches et jours fériés (liste + Paramètres) ne comptent pas. Pour DRG (seuil déjà à 24 h),
+// pas de tranche « Moins 24 h » distincte : le rapport DRG reste binaire.
 export type DelaiBucket = 'moins24h' | 'dans' | 'hors';
 
 export function delaiBucket(s: Situation): DelaiBucket {
   const d = calcDelai(s);
   if (passagesDelai(s) ? isHorsDelai(s) : d > delaiThresholdFor(s)) return 'hors';
-  if (s.type !== 'DRG' && d === 0) return 'moins24h';
+  if (s.type !== 'DRG' && d <= 1) return 'moins24h';
   return 'dans';
 }
 

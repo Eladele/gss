@@ -17,6 +17,7 @@ import {
   createEquipe,
     fetchDirectorSignature,
   saveDirectorSignature,
+  compteActif,
   fetchEmployees,
   createEmployee,
   updateEmployee,
@@ -213,6 +214,17 @@ interface AppState {
 
 /** Le compte est-il super-administrateur ? Lu après la connexion (et à chaque ouverture) */
 function verifierSuperadmin(userId: string) {
+  // compte désactivé par l'administrateur pendant que la session était gardée : déconnexion
+  compteActif(userId).then(
+    (actif) => {
+      const u = useAppStore.getState().user;
+      if (actif === false && u?.id === userId) {
+        useAppStore.getState().logout();
+        window.alert('Votre compte a été désactivé. Contactez votre administrateur.');
+      }
+    },
+    () => {},
+  );
   estSuperadmin(userId).then(
     (oui) => {
       const u = useAppStore.getState().user;

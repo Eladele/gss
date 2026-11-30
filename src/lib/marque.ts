@@ -11,6 +11,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 import { GSS_LOGO_BASE64 } from '@/assets/logoBase64';
+import { dataUrlDepuis, envoyerFichierMarque, estAdresse, imageConnue } from './fichiersMarque';
 
 export type PageId =
   | 'dashboard'
@@ -87,7 +88,8 @@ export interface Marque {
   nom: string; // court, sur le badge et les pieds de page : « GSS »
   nomComplet: string; // « Gestion Situations & Supervision »
   slogan: string; // sous « Connexion » : « Program Manager · FTTH Moov Mauritel »
-  logo: string; // data URL (PNG / JPEG) ; '' = logo GSS intégré
+  logo: string; // data URL (PNG / JPEG) ; '' = logo GSS intégré — en mémoire, téléchargé depuis logoUrl
+  logoUrl: string; // adresse du logo dans Storage (bucket « marque ») ; c'est elle qui est enregistrée
   logoRatio: number; // largeur / hauteur du logo (exports)
   couleurPrincipale: string;
   couleurSecondaire: string;
@@ -104,6 +106,7 @@ export const MARQUE_DEFAUT: Marque = {
   nomComplet: 'Gestion Situations & Supervision',
   slogan: 'Program Manager · FTTH Moov Mauritel',
   logo: '',
+  logoUrl: '',
   logoRatio: 228 / 140,
   couleurPrincipale: COULEUR_DEFAUT,
   couleurSecondaire: '#00BCD4',
@@ -145,6 +148,7 @@ export function marqueDepuisBase(v: unknown): Marque {
     nomComplet: texte(o.nomComplet, MARQUE_DEFAUT.nomComplet),
     slogan: texte(o.slogan, MARQUE_DEFAUT.slogan),
     logo: typeof o.logo === 'string' && o.logo.startsWith('data:image/') ? o.logo : '',
+    logoUrl: estAdresse(o.logoUrl) ? o.logoUrl.slice(0, 500) : '',
     logoRatio: ratio > 0.2 && ratio < 10 ? ratio : MARQUE_DEFAUT.logoRatio,
     couleurPrincipale: couleurValide(o.couleurPrincipale, MARQUE_DEFAUT.couleurPrincipale),
     couleurSecondaire: couleurValide(o.couleurSecondaire, MARQUE_DEFAUT.couleurSecondaire),
@@ -176,12 +180,30 @@ export async function lireMarque(client: SupabaseClient = supabase): Promise<{ m
   const { data, error } = await client.from('app_settings').select('key, value').in('key', ['marque', 'abonnement']);
   if (error) throw new Error(error.message);
   const val = (k: string) => lireJson((data ?? []).find((r) => r.key === k)?.value);
-  return { marque: marqueDepuisBase(val('marque')), abonnement: abonnementDepuisBase(val('abonnement')) };
+  const marque = marqueDepuisBase(val('marque'));
+  // logo dans Storage : téléchargé une fois, gardé en data URL (affichage et exports)
+  if (marque.logoUrl) {
+    try {
+      marque.logo = await dataUrlDepuis(marque.logoUrl);
+    } catch {
+      // fichier introuvable : badge au nom de l'entreprise (ancienne data URL gardée si elle existe)
+    }
+  }
+  return { marque, abonnement: abonnementDepuisBase(val('abonnement')) };
 }
 
-export async function enregistrerMarque(m: Marque, client: SupabaseClient = supabase): Promise<Marque> {
+/**
+ * Enregistre la marque. Un nouveau logo (data URL différente de celle de logoUrl) est d'abord
+ * envoyé dans le bucket « marque » de la base ; seule son adresse est écrite dans app_settings.
+ * `pour` : nom de l'entreprise (console « Entreprises »), affiché dans la demande de mot de passe.
+ */
+export async function enregistrerMarque(m: Marque, client: SupabaseClient = supabase, pour = ''): Promise<Marque> {
   const propre = marqueDepuisBase(m);
-  const { error } = await client.from('app_settings').upsert({ key: 'marque', value: JSON.stringify(propre) }, { onConflict: 'key' });
+  if (!propre.logo) propre.logoUrl = '';
+  else if (!propre.logoUrl || imageConnue(propre.logoUrl) !== propre.logo) propre.logoUrl = await envoyerFichierMarque('logo', propre.logo, client, pour);
+  // la base ne garde que l'adresse (l'image n'est plus copiée dans app_settings)
+  const stockee = { ...propre, logo: '' };
+  const { error } = await client.from('app_settings').upsert({ key: 'marque', value: JSON.stringify(stockee) }, { onConflict: 'key' });
   if (error) throw new Error(`Enregistrement impossible : ${error.message}`);
   return propre;
 }

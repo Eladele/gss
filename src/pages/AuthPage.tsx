@@ -40,8 +40,9 @@ export default function AuthPage() {
       } else {
         setError('Identifiants incorrects. Vérifiez votre nom et mot de passe.');
       }
-    } catch {
-      setError('Connexion impossible pour le moment. Réessayez dans quelques instants.');
+    } catch (e) {
+      // compte désactivé par l'administrateur : message de la base
+      setError(e instanceof Error && /désactivé/i.test(e.message) ? e.message : 'Connexion impossible pour le moment. Réessayez dans quelques instants.');
     } finally {
       setLoading(false);
     }

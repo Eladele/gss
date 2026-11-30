@@ -1,4 +1,6 @@
 import { supabase } from './supabase';
+import { dataUrlDepuis, envoyerFichierMarque, estAdresse } from './fichiersMarque';
+import { toDataUrl } from '@/utils/signature';
 import { invalidateTeams, normNom, teamIdFor, teamIdsFor, upsertLignes } from './refs';
 import type { Situation, Equipe, ImportRecord, User, Employee, LeaveRecord, Vehicle, Materiel, ScanRecord, Loan, LoanPayment, SalaryMonth, Chantier, NoeudReseau, Role } from '@/types';
 
@@ -548,13 +550,25 @@ export async function fetchDirectorSignature(): Promise<string | null> {
     console.error('fetchDirectorSignature error:', error);
     return null;
   }
-  return data?.value ?? null;
+  const v: string | null = data?.value ?? null;
+  // signature dans Storage : téléchargée et rendue en data URL (exports inchangés)
+  if (estAdresse(v)) {
+    try {
+      return await dataUrlDepuis(v);
+    } catch (e) {
+      console.error('fetchDirectorSignature : image introuvable', e);
+      return null;
+    }
+  }
+  return v;
 }
 
+/** Signature du directeur : envoyée dans le bucket « marque » ; app_settings ne garde que son adresse */
 export async function saveDirectorSignature(base64: string | null): Promise<void> {
+  const valeur = base64 ? await envoyerFichierMarque('signature', toDataUrl(base64, base64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg')) : null;
   const { error } = await supabase
     .from('app_settings')
-    .upsert({ key: 'director_signature', value: base64 }, { onConflict: 'key' });
+    .upsert({ key: 'director_signature', value: valeur }, { onConflict: 'key' });
   if (error) throw error;
 }
 
@@ -1479,6 +1493,8 @@ export interface CompteUtilisateur {
   villeScope?: string | null;
   superadmin?: boolean;
   createdAt?: string;
+  /** false : compte désactivé (ne peut plus se connecter ; rien n'est supprimé) */
+  actif: boolean;
 }
 /** identifiant + mot de passe de l'administrateur, vérifiés par la fonction à chaque appel */
 export interface IdentifiantsAdmin {
@@ -1516,7 +1532,19 @@ export async function listerComptes(creds: IdentifiantsAdmin): Promise<CompteUti
     villeScope: (u.ville_scope as string | null) ?? null,
     superadmin: u.est_superadmin === true,
     createdAt: (u.created_at as string | undefined) ?? undefined,
+    actif: u.actif !== false,
   }));
+}
+
+/** Active ou désactive un compte (supabase_comptes_actifs.sql) */
+export async function definirCompteActif(creds: IdentifiantsAdmin, userId: string, actif: boolean): Promise<void> {
+  await appelAdminUsers('set_actif', creds, { user_id: userId, actif });
+}
+
+/** Compte encore actif ? null : on ne sait pas (fonction compte_actif absente, hors ligne) */
+export async function compteActif(userId: string): Promise<boolean | null> {
+  const { data, error } = await supabase.rpc('compte_actif', { p_user: userId });
+  return error || typeof data !== 'boolean' ? null : data;
 }
 
 /** nouveau compte ; renvoie le mot de passe (temporaire si non choisi) à communiquer une seule fois */
@@ -1550,7 +1578,18 @@ export async function loginWithCredentials(name: string, password: string): Prom
   const { data, error } = await supabase.functions.invoke('login', {
     body: { name: name.trim(), password: password.trim() },
   });
-  if (error || !data?.user) return null;
+  if (error) {
+    // compte désactivé : le message de la fonction est montré tel quel
+    try {
+      const ctx = (error as { context?: { status?: number; json?: () => Promise<{ error?: string }> } }).context;
+      const corps = ctx?.status === 403 && ctx.json ? await ctx.json() : undefined;
+      if (corps?.error && /désactivé/i.test(corps.error)) throw new Error(corps.error);
+    } catch (e) {
+      if (e instanceof Error && /désactivé/i.test(e.message)) throw e;
+    }
+    return null;
+  }
+  if (!data?.user) return null;
   return data.user as User;
 }
 /** Compte super-administrateur ? (colonne profiles.est_superadmin ; absente → non) */

@@ -1,9 +1,14 @@
 // Entreprises clientes (console du super-administrateur).
 //
-// Chaque entreprise a SON projet Supabase (données séparées). La liste des entreprises est rangée
-// dans la base du fournisseur (table « entreprises », supabase_superadmin.sql) avec l'adresse et la
-// clé publique (anon) de leur base : la console s'y connecte pour lire leurs chiffres, modifier
+// Chaque entreprise a SON projet Supabase (données séparées). La liste des entreprises (l'annuaire)
+// est rangée dans la base du fournisseur (table « entreprises », annuaire/annuaire.sql) avec le CODE
+// que les employés tapent dans l'application mobile, l'adresse et la clé publique (anon) de leur base,
+// et la version minimale de l'application. La console s'y connecte pour lire leurs chiffres, modifier
 // leur personnalisation et suspendre / rétablir leur accès.
+//
+// La table n'est plus lisible avec la clé anon : tout passe par l'Edge Function « console » de la base
+// GSS, qui vérifie le mot de passe du super-administrateur (redemandé à l'ouverture de la page, gardé
+// en mémoire seulement).
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 import { ABONNEMENT_DEFAUT, enregistrerAbonnement, lireMarque, MARQUE_DEFAUT, type Abonnement, type Marque } from './marque';
@@ -14,9 +19,16 @@ export interface Entreprise {
   id: string;
   nom: string;
   slug: string;
+  /** code tapé dans l'application mobile (MAJUSCULES, chiffres, tirets) — topic FCM « entreprise_<code> » */
+  code: string;
   siteUrl: string;
   supabaseUrl: string;
   supabaseCle: string; // clé publique « anon » du projet Supabase de l'entreprise
+  /** version minimale de l'application mobile ('' = aucune) */
+  versionMin: string;
+  /** page de téléchargement de la nouvelle version, affichée par le mobile trop ancien */
+  lienMaj: string;
+  logoUrl: string;
   contactNom: string;
   contactTelephone: string;
   contactEmail: string;
@@ -30,9 +42,13 @@ export interface Entreprise {
 export const ENTREPRISE_VIDE: Omit<Entreprise, 'id' | 'createdAt'> = {
   nom: '',
   slug: '',
+  code: '',
   siteUrl: '',
   supabaseUrl: '',
   supabaseCle: '',
+  versionMin: '',
+  lienMaj: '',
+  logoUrl: '',
   contactNom: '',
   contactTelephone: '',
   contactEmail: '',
@@ -42,14 +58,31 @@ export const ENTREPRISE_VIDE: Omit<Entreprise, 'id' | 'createdAt'> = {
   notes: '',
 };
 
+export type NiveauAnnonce = 'info' | 'important' | 'urgent';
+
+/** Message du fournisseur : à une entreprise (entrepriseId) ou à toutes (null) */
+export interface Annonce {
+  id: string;
+  entrepriseId: string | null;
+  titre: string;
+  message: string;
+  niveau: NiveauAnnonce;
+  debut: string;
+  fin: string | null;
+}
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const versEntreprise = (r: any): Entreprise => ({
   id: r.id,
   nom: r.nom ?? '',
   slug: r.slug ?? '',
+  code: r.code ?? '',
   siteUrl: r.site_url ?? '',
   supabaseUrl: r.supabase_url ?? '',
   supabaseCle: r.supabase_cle ?? '',
+  versionMin: r.version_min ?? '',
+  lienMaj: r.lien_maj ?? '',
+  logoUrl: r.logo_url ?? '',
   contactNom: r.contact_nom ?? '',
   contactTelephone: r.contact_telephone ?? '',
   contactEmail: r.contact_email ?? '',
@@ -59,56 +92,110 @@ const versEntreprise = (r: any): Entreprise => ({
   notes: r.notes ?? '',
   createdAt: r.created_at,
 });
+const versAnnonce = (r: any): Annonce => ({
+  id: r.id,
+  entrepriseId: r.entreprise_id ?? null,
+  titre: r.titre ?? '',
+  message: r.message ?? '',
+  niveau: r.niveau === 'important' || r.niveau === 'urgent' ? r.niveau : 'info',
+  debut: r.debut,
+  fin: r.fin ?? null,
+});
 /* eslint-enable @typescript-eslint/no-explicit-any */
-
-function erreur(e: { code?: string; message?: string } | null, defaut: string) {
-  if (e?.code === '42P01' || /relation .*entreprises/.test(e?.message ?? '')) return new Error('La table des entreprises n’est pas encore créée (exécuter supabase_superadmin.sql).');
-  return new Error(e?.message || defaut);
-}
 
 export const slugDe = (nom: string) =>
   nom
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 40);
 
+/** Code entreprise proposé à partir du nom (même règle que la base) : « Télécom Oran » → « TELECOM-ORAN » */
+export const codeDe = (texte: string) => slugDe(texte).toUpperCase().slice(0, 30);
+export const CODE_VALIDE = /^[A-Z0-9][A-Z0-9-]{1,29}$/;
+
+// ─── Console (Edge Function « console » de la base GSS) ──────────────────────
+
+let identifiants: { nom: string; mdp: string } | null = null;
+
+/** La page a déjà été ouverte avec le mot de passe (gardé en mémoire jusqu'au rechargement) */
+export const consoleOuverte = () => identifiants != null;
+
+async function appelConsole<T>(action: string, extra: Record<string, unknown> = {}, auth = identifiants): Promise<T> {
+  if (!auth) throw new Error('Confirmez votre mot de passe pour ouvrir la console.');
+  const { data, error } = await supabase.functions.invoke('console', { body: { auth, action, ...extra } });
+  if (error) {
+    const message = await messageFonction(error, 'Console indisponible');
+    if (/Fonction « installation »/.test(message)) throw new Error('Fonction « console » non déployée sur la base GSS (supabase functions deploy console --no-verify-jwt).');
+    throw new Error(message);
+  }
+  return data as T;
+}
+
+/** Vérifie le mot de passe du super-administrateur et le garde en mémoire */
+export async function ouvrirConsole(nom: string, mdp: string): Promise<void> {
+  await appelConsole('verifier', {}, { nom, mdp });
+  identifiants = { nom, mdp };
+}
+
+export function fermerConsole() {
+  identifiants = null;
+}
+
+export async function fetchConsole(): Promise<{ entreprises: Entreprise[]; annonces: Annonce[] }> {
+  const r = await appelConsole<{ entreprises: unknown[]; annonces: unknown[] }>('lister');
+  return { entreprises: (r.entreprises ?? []).map(versEntreprise), annonces: (r.annonces ?? []).map(versAnnonce) };
+}
+
 export async function fetchEntreprises(): Promise<Entreprise[]> {
-  const { data, error } = await supabase.from('entreprises').select('*').order('nom');
-  if (error) throw erreur(error, 'Chargement des entreprises impossible');
-  return (data ?? []).map(versEntreprise);
+  return (await fetchConsole()).entreprises;
 }
 
 export async function enregistrerEntreprise(e: Omit<Entreprise, 'id' | 'createdAt'> & { id?: string }): Promise<Entreprise> {
-  const ligne = {
-    nom: e.nom.trim(),
-    slug: (e.slug || slugDe(e.nom)).trim(),
-    site_url: e.siteUrl.trim(),
-    supabase_url: e.supabaseUrl.trim().replace(/\/+$/, ''),
-    supabase_cle: e.supabaseCle.trim(),
-    contact_nom: e.contactNom.trim(),
-    contact_telephone: e.contactTelephone.trim(),
-    contact_email: e.contactEmail.trim(),
-    statut: e.statut,
-    debut: e.debut || null,
-    fin: e.fin || null,
-    notes: e.notes,
-    updated_at: new Date().toISOString(),
-  };
-  const q = e.id ? supabase.from('entreprises').update(ligne).eq('id', e.id).select().single() : supabase.from('entreprises').insert(ligne).select().single();
-  const { data, error } = await q;
-  if (error) {
-    if (error.code === '23505') throw new Error('Une entreprise porte déjà cet identifiant (slug).');
-    throw erreur(error, 'Enregistrement impossible');
-  }
-  return versEntreprise(data);
+  const r = await appelConsole<{ entreprise: unknown }>('enregistrer', {
+    entreprise: {
+      id: e.id,
+      nom: e.nom.trim(),
+      slug: (e.slug || slugDe(e.nom)).trim(),
+      code: (e.code || codeDe(e.nom)).trim().toUpperCase(),
+      site_url: e.siteUrl.trim(),
+      supabase_url: e.supabaseUrl.trim().replace(/\/+$/, ''),
+      supabase_cle: e.supabaseCle.trim(),
+      version_min: e.versionMin.trim(),
+      lien_maj: e.lienMaj.trim(),
+      logo_url: e.logoUrl.trim(),
+      contact_nom: e.contactNom.trim(),
+      contact_telephone: e.contactTelephone.trim(),
+      contact_email: e.contactEmail.trim(),
+      statut: e.statut,
+      debut: e.debut || null,
+      fin: e.fin || null,
+      notes: e.notes,
+    },
+  });
+  return versEntreprise(r.entreprise);
 }
 
 export async function supprimerEntreprise(id: string): Promise<void> {
-  const { error } = await supabase.from('entreprises').delete().eq('id', id);
-  if (error) throw erreur(error, 'Suppression impossible');
+  await appelConsole('supprimer', { id });
+}
+
+/** Enregistre l'annonce ; `pousser` : l'envoie aussi en notification (topic FCM). Renvoie le compte rendu du push. */
+export async function enregistrerAnnonce(
+  a: Omit<Annonce, 'id' | 'debut'> & { id?: string; debut?: string },
+  pousser: boolean,
+): Promise<{ annonce: Annonce; push?: string }> {
+  const r = await appelConsole<{ annonce: unknown; push?: string }>('annonce_enregistrer', {
+    pousser,
+    annonce: { id: a.id, entreprise_id: a.entrepriseId, titre: a.titre.trim(), message: a.message.trim(), niveau: a.niveau, debut: a.debut, fin: a.fin },
+  });
+  return { annonce: versAnnonce(r.annonce), push: r.push };
+}
+
+export async function supprimerAnnonce(id: string): Promise<void> {
+  await appelConsole('annonce_supprimer', { id });
 }
 
 // ─── Connexion à la base d'une entreprise ────────────────────────────────────

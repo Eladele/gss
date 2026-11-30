@@ -238,7 +238,7 @@ export function OtCard({
       </div>
 
       <div className="px-4 pb-3">
-        <CopyAll ot={ot} ip={ip} />
+        <CopyAll ot={ot} />
       </div>
 
       {(onFait || onNonFait || onReset) && (
@@ -314,33 +314,26 @@ function PhoneChip({ tel }: { tel: string }) {
 /** Application ID du fixe : OT ANS (par le type, le sous-type ou les IPS / IPM), calculé depuis le DIS */
 const appIdAns = (ot: ProgrammeOT, ip?: IpsOT) => (estOtAns(ot, !!(ip?.ips || ip?.ipm)) ? applicationIdFiche(ot) : null);
 
-/** Copie toute la fiche (à coller dans WhatsApp ou un SMS) */
-function CopyAll({ ot, ip }: { ot: ProgrammeOT; ip?: IpsOT }) {
-  const text = [
-    ligneLabel(ot),
-    ot.clientNom,
-    ot.clientCode ? `Compte client : ${ot.clientCode}` : '',
-    ot.telephones.length ? `Tél : ${ot.telephones.join(' / ')}` : '',
-    ot.dis ? `DIS ${ot.dis}${hubDe(ot) ? ` (${hubLabel(hubDe(ot))})` : ''}` : '',
-    ot.ontSerials.length ? `ONT ${ot.ontSerials.join(' / ')}` : '',
-    ip?.ips ? `IPS ${ip.ips}` : '',
-    ip?.ipm ? `IPM ${ip.ipm}` : '',
-    appIdAns(ot, ip) ? `Application ID ${appIdAns(ot, ip)?.id}` : '',
-    ot.nature === 'installation' && ot.cableFibreM ? `Câble fibre : ${ot.cableFibreM} m` : '',
-    ot.adresse ? `Adresse : ${ot.adresse}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
-  const { done, copy } = useCopy(text);
+/** FGP, nom et statut de la fiche (à coller dans WhatsApp ou un SMS) ; le motif se copie à part */
+const texteFiche = (ot: ProgrammeOT) => [ligneLabel(ot), ot.clientNom, `Statut : ${STATUT_OT[ot.statut].label}`].filter(Boolean).join('\n');
+
+function CopyAll({ ot }: { ot: ProgrammeOT }) {
+  const fiche = useCopy(texteFiche(ot));
+  const motif = useCopy(ot.motif.trim());
+  const bouton = 'flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50';
   return (
-    <button
-      type="button"
-      onClick={copy}
-      className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-    >
-      {done ? <Check className="w-4 h-4 text-emerald-600" /> : <ClipboardCopy className="w-4 h-4" />}
-      {done ? 'Fiche copiée' : 'Copier nom, FGP et contacts'}
-    </button>
+    <div className="flex gap-2">
+      <button type="button" onClick={fiche.copy} className={bouton}>
+        {fiche.done ? <Check className="w-4 h-4 text-emerald-600" /> : <ClipboardCopy className="w-4 h-4" />}
+        {fiche.done ? 'Copié' : 'Copier FGP · nom · statut'}
+      </button>
+      {ot.motif.trim() && (
+        <button type="button" onClick={motif.copy} className={bouton}>
+          {motif.done ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+          {motif.done ? 'Motif copié' : 'Copier le motif'}
+        </button>
+      )}
+    </div>
   );
 }
 
