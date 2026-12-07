@@ -99,6 +99,21 @@ export interface ImportRecord {
   by: string;
 }
 
+// ─── HISTORIQUE DES SALAIRES (supabase_historique_salaire.sql) ───────────────
+export type TypeChangementSalaire = 'initial' | 'augmentation' | 'diminution';
+
+export interface ChangementSalaire {
+  id: string;
+  employeeId: string;
+  ancienMontant?: number;
+  nouveauMontant?: number;
+  type: TypeChangementSalaire;
+  motif: string;
+  dateEffet: string; // AAAA-MM-JJ
+  modifiePar: string;
+  createdAt: string;
+}
+
 // ─── EMPLOYÉS (module admin, indépendant des équipes techniques) ─────────────
 export type LeaveType = 'annuel' | 'maladie' | 'sans_solde' | 'exceptionnel' | 'maternite' | 'autre';
 

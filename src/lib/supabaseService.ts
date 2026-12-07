@@ -2,7 +2,7 @@ import { supabase } from './supabase';
 import { dataUrlDepuis, envoyerFichierMarque, estAdresse } from './fichiersMarque';
 import { toDataUrl } from '@/utils/signature';
 import { invalidateTeams, normNom, teamIdFor, teamIdsFor, upsertLignes } from './refs';
-import type { Situation, Equipe, ImportRecord, User, Employee, LeaveRecord, Vehicle, Materiel, ScanRecord, Loan, LoanPayment, SalaryMonth, Chantier, NoeudReseau, Role } from '@/types';
+import type { Situation, Equipe, ImportRecord, User, Employee, LeaveRecord, Vehicle, Materiel, ScanRecord, Loan, LoanPayment, SalaryMonth, Chantier, NoeudReseau, Role, ChangementSalaire } from '@/types';
 
 // ─── RÉFÉRENCES ──────────────────────────────────────────────────────────────
 // La base relie chaque enregistrement à son équipe (team_id) et à la personne qui a agi
@@ -641,6 +641,78 @@ export async function suspendreSalaire(id: string, suspendu: boolean, motif = ''
       throw new Error('La suspension de salaire n’est pas encore installée (exécuter supabase_suspension_salaire.sql).');
     throw new Error(error.message);
   }
+}
+
+// ─── HISTORIQUE DES SALAIRES ──────────────────────────────────────────────────
+
+const MSG_MIGRATION_SALAIRE = 'L’historique des salaires n’est pas encore installé (exécuter supabase_historique_salaire.sql).';
+const tableSalaireAbsente = (e: { code?: string; message?: string }) =>
+  e.code === '42P01' || e.code === 'PGRST205' || e.code === 'PGRST202' || /employee_salary_history|modifier_salaire/.test(e.message ?? '');
+
+/** Changements de salaire d'un employé, du plus récent au plus ancien */
+export async function fetchHistoriqueSalaire(employeeId: string): Promise<ChangementSalaire[]> {
+  const { data, error } = await supabase
+    .from('employee_salary_history')
+    .select('*')
+    .eq('employee_id', employeeId)
+    .order('date_effet', { ascending: false })
+    .order('created_at', { ascending: false });
+  if (error) {
+    if (tableSalaireAbsente(error)) throw new Error(MSG_MIGRATION_SALAIRE);
+    throw new Error(error.message);
+  }
+  type LigneSalaire = { id: string; employee_id: string; ancien_montant: number | null; nouveau_montant: number | null; type: ChangementSalaire['type']; motif: string | null; date_effet: string; modifie_par: string | null; created_at: string };
+  return ((data ?? []) as LigneSalaire[]).map((r) => ({
+    id: r.id,
+    employeeId: r.employee_id,
+    ancienMontant: r.ancien_montant != null ? Number(r.ancien_montant) : undefined,
+    nouveauMontant: r.nouveau_montant != null ? Number(r.nouveau_montant) : undefined,
+    type: r.type,
+    motif: r.motif ?? '',
+    dateEffet: r.date_effet,
+    modifiePar: r.modifie_par ?? '',
+    createdAt: r.created_at,
+  }));
+}
+
+/** Augmente (ou corrige) le salaire : la base met à jour la fiche et garde l'historique */
+export async function modifierSalaire(employeeId: string, montant: number, motif: string, dateEffet: string, par: string): Promise<void> {
+  const { error } = await supabase.rpc('modifier_salaire', {
+    p_employee: employeeId,
+    p_montant: montant,
+    p_motif: motif.trim(),
+    p_date_effet: dateEffet || null,
+    p_par: par,
+  });
+  if (error) {
+    if (tableSalaireAbsente(error)) throw new Error(MSG_MIGRATION_SALAIRE);
+    throw new Error(error.message);
+  }
+}
+
+/** Augmentation groupée (% et/ou + MRU) ; renvoie le nombre de salaires modifiés */
+export async function modifierSalairesGroupe(
+  employeeIds: string[],
+  pourcent: number,
+  hausse: number,
+  motif: string,
+  dateEffet: string,
+  par: string,
+): Promise<number> {
+  const { data, error } = await supabase.rpc('modifier_salaires_groupe', {
+    p_employees: employeeIds,
+    p_pourcent: pourcent,
+    p_hausse: hausse,
+    p_motif: motif.trim(),
+    p_date_effet: dateEffet || null,
+    p_par: par,
+  });
+  if (error) {
+    if (tableSalaireAbsente(error) || /modifier_salaires_groupe/.test(error.message ?? ''))
+      throw new Error('L’augmentation groupée n’est pas encore installée (réexécuter supabase_historique_salaire.sql).');
+    throw new Error(error.message);
+  }
+  return Number(data ?? 0);
 }
 
 export async function deleteEmployee(id: string): Promise<void> {

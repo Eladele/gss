@@ -402,6 +402,13 @@ export async function cloturer(id: string, c: Cloture, par: Par): Promise<void> 
   const reset = c.statut === 'a_faire';
   const fait = c.statut === 'fait';
   const now = new Date().toISOString();
+  // remise « à faire » par le chef pour corriger : l'ancien motif est supprimé, pas archivé
+  // (supabase_correction_motif.sql) ; base pas encore à jour → mise à jour directe comme avant
+  if (reset) {
+    const { error } = await supabase.rpc('remettre_a_faire', { p_id: id });
+    if (!error) return;
+    if (error.code !== 'PGRST202' && error.code !== '42883') throw dbError(error, 'Mise à jour impossible');
+  }
   // fait : les poteaux demandés avant sont maintenant posés ; non fait : poteaux nécessaires
   const poteau = reset ? 0 : fait ? await poteauxAPoser(id) : Math.max(0, Math.round(c.poteaux ?? 0));
   // nouvel ONT posé lors d'un changement de constitution : enregistré dans onts

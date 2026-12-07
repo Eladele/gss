@@ -248,6 +248,74 @@ export function applicationIdDepuisDis(dis: string | null | undefined): Applicat
   return { id: `${APP_ID_PREFIXE}/${serie - 1}/${onuId}`, hub, serie, portOlt: serie - 1, onuId };
 }
 
+// ─── Règle inverse : Port ID + ONU ID du scan → PCO et port ──────────────────
+// Même règle que l'Application ID, lue dans l'autre sens (zone du scan = 6 premiers caractères du DIS) :
+//   • série = Port ID + 1 (Port ID 0 à 15) ; hub = Port ID ÷ 4 + 1 (0-3 → hub 1, 4-7 → hub 2…) ;
+//   • rang du PCO dans la série = (ONU ID − 1) ÷ 8 (0 à 7) → 11/1, 11/2, 12/1, 12/2, 21/1, 21/2, 22/1, 22/2 ;
+//   • port du PCO = (ONU ID − 1) mod 8 + 1 (1 à 8).
+//   ex. zone CA1Z02, Port ID 0, ONU ID 1 → CA1Z021111/1-1 · Port ID 0, ONU ID 9 → CA1Z021111/2-1
+export const PORTS_PAR_PCO = 8;
+export const ONU_PAR_SERIE = 64;
+const CODES_RANG = ['11/1', '11/2', '12/1', '12/2', '21/1', '21/2', '22/1', '22/2'];
+
+export interface PortPco {
+  pco: string; // CA1Z021111/1
+  port: number; // 1 à 8
+  dis: string; // CA1Z021111/1-1
+}
+export function pcoDepuisPortOnu(zone: string | null | undefined, portId: number | null | undefined, onuId: number | null | undefined): PortPco | null {
+  const z = (zone ?? '').replace(/\s+/g, '').toUpperCase();
+  if (z.length !== 6 || portId == null || onuId == null) return null;
+  if (!Number.isInteger(portId) || !Number.isInteger(onuId) || portId < 0 || portId > 15 || onuId < 1 || onuId > ONU_PAR_SERIE) return null;
+  const hub = Math.floor(portId / 4) + 1;
+  const [ab, c] = CODES_RANG[Math.floor((onuId - 1) / PORTS_PAR_PCO)].split('/');
+  const pco = `${z}${hub}${portId + 1}${ab}/${c}`;
+  const port = ((onuId - 1) % PORTS_PAR_PCO) + 1;
+  return { pco, port, dis: `${pco}-${port}` };
+}
+
+/** PCO saisi (« ca1z021111/1 », « CA1Z021111/1-3 ») → « CA1Z021111/1 », ou null s'il ne suit pas la règle */
+export function normaliserPco(texte: string): string | null {
+  const t = texte.replace(/\s+/g, '').toUpperCase().replace(/-\d{1,2}$/, '');
+  return applicationIdDepuisDis(`${t}-1`) ? t : null;
+}
+
+export type EtatPort = 'occupe' | 'resilie' | 'libre';
+export interface PortDuPco<S> {
+  port: number;
+  dis: string;
+  portOlt: number;
+  onuId: number;
+  applicationId: string;
+  etat: EtatPort;
+  /** ligne du scan sur ce port (la ligne active si une ligne résiliée et une active se partagent le port) */
+  scan?: S;
+}
+/**
+ * Les 8 ports d'un PCO d'après le scan : occupé (ONU actif), libre car résilié, ou libre (aucun ONU).
+ * `resilie` dit si une ligne du scan est résiliée (remarque).
+ */
+export function portsDuPco<S extends { zone: string; portId?: number; onuId?: number }>(pco: string, scans: S[], resilie: (s: S) => boolean): PortDuPco<S>[] {
+  const zone = pco.slice(0, 6);
+  const ports: PortDuPco<S>[] = [];
+  for (let port = 1; port <= PORTS_PAR_PCO; port++) {
+    const a = applicationIdDepuisDis(`${pco}-${port}`);
+    if (!a) return [];
+    const lignes = scans.filter((s) => (s.zone ?? '').trim().toUpperCase() === zone && s.portId === a.portOlt && s.onuId === a.onuId);
+    const active = lignes.find((s) => !resilie(s));
+    ports.push({
+      port,
+      dis: `${pco}-${port}`,
+      portOlt: a.portOlt,
+      onuId: a.onuId,
+      applicationId: a.id,
+      etat: active ? 'occupe' : lignes.length ? 'resilie' : 'libre',
+      scan: active ?? lignes[0],
+    });
+  }
+  return ports;
+}
+
 /**
  * OT ANS (ajout numéro supplémentaire) : par le type, ou à défaut par le sous-type de l'OT
  * (une fiche déjà importée d'Excel peut avoir gardé un autre type), ou par ses adresses IPS / IPM.

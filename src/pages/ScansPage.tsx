@@ -4,7 +4,8 @@ import { useAppStore } from '@/store/useAppStore';
 import { usePerimetre } from '@/hooks/usePerimetre';
 import { Card, CardHeader, CardTitle, Button, Select, StatCard, EmptyState, useToast, BtnDelete, Modal, Input } from '@/components/ui';
 import { fetchClientsParFgp, type ClientLigne } from '@/lib/supabaseService';
-import { fmtTel } from '@/utils/programme';
+import { fmtTel, pcoDepuisPortOnu } from '@/utils/programme';
+import { PortsPco } from '@/components/scans/PortsPco';
 import { TrendArea } from '@/components/charts';
 import { addSheetFromObjects, downloadWorkbookBuffer } from '@/utils/stats';
 import type { ScanRecord } from '@/types';
@@ -45,7 +46,7 @@ function isSuspendu(s: { remarque?: string }): boolean {
 }
 
 // ─── Colonnes du tableau des scans (choix et ordre gardés dans le navigateur) ───
-type ColId = 'zone' | 'result' | 'fgp' | 'compte' | 'client' | 'contacts' | 'sn' | 'rx' | 'niveau' | 'distance' | 'scanTime' | 'nms' | 'remarque';
+type ColId = 'zone' | 'result' | 'fgp' | 'pco' | 'compte' | 'client' | 'contacts' | 'sn' | 'rx' | 'niveau' | 'distance' | 'scanTime' | 'nms' | 'remarque';
 
 interface ColonneScan {
   id: ColId;
@@ -94,6 +95,13 @@ const COLONNES: ColonneScan[] = [
     defaut: true,
     cell: (s) => <span className="text-xs text-slate-600 font-medium">{s.onuName || s.onuId || '—'}</span>,
     excel: (s) => s.onuName || s.onuId || '',
+  },
+  {
+    id: 'pco',
+    label: 'PCO / port',
+    defaut: true,
+    cell: (s) => <span className="text-xs font-mono text-slate-600 whitespace-nowrap">{pcoDepuisPortOnu(s.zone, s.portId, s.onuId)?.dis ?? '—'}</span>,
+    excel: (s) => pcoDepuisPortOnu(s.zone, s.portId, s.onuId)?.dis ?? '',
   },
   {
     id: 'compte',
@@ -323,12 +331,15 @@ export default function ScansPage() {
   const ouvrirUrgent = async (s: ScanRecord) => {
     const fgp = (s.onuName || '').trim();
     const zone = (s.zone || '').trim().toUpperCase();
+    // DIS / PCO-Port calculé depuis la position de l'ONU dans le scan (Port ID + ONU ID)
+    const disScan = pcoDepuisPortOnu(zone, s.portId, s.onuId)?.dis;
     const prefill: PrefillUrgent = {
       nature: 'derangement',
       fgp,
       zone,
       equipe: zoneEquipe[zone],
       ontSerial: s.snMac || undefined,
+      dis: disScan,
       motif: motifDepuisScan(s),
       origine: `scan du ${formatScanDate(s.scanTime)} · ${s.result}${s.rxPower != null ? ` · Rx ${s.rxPower} dBm` : ''}${s.ranging != null ? ` · ${s.ranging} m` : ''}${s.remarque ? ` · ${s.remarque}` : ''}`,
     };
@@ -341,7 +352,8 @@ export default function ScansPage() {
           prefill.clientNom = fiche.clientNom || undefined;
           prefill.clientCode = fiche.clientCode || undefined;
           prefill.telephones = fiche.telephones.filter(Boolean);
-          prefill.dis = fiche.dis || undefined;
+          // le DIS du scan (position réelle de l'ONU) passe avant celui de l'ancienne fiche
+          if (!prefill.dis) prefill.dis = fiche.dis || undefined;
           if (!prefill.equipe && fiche.equipe) prefill.equipe = fiche.equipe;
         }
       } catch {
@@ -465,7 +477,7 @@ export default function ScansPage() {
           }
           if (rechercheNorm) {
             const c = s.onuName ? clients.get(s.onuName.trim()) : undefined;
-            const champs = [s.onuName, s.onuId != null ? String(s.onuId) : '', s.snMac, c?.clientCode, c?.clientNom, ...(c?.telephones ?? [])];
+            const champs = [s.onuName, s.onuId != null ? String(s.onuId) : '', pcoDepuisPortOnu(s.zone, s.portId, s.onuId)?.dis, s.snMac, c?.clientCode, c?.clientNom, ...(c?.telephones ?? [])];
             if (!champs.some((v) => (v ?? '').toLowerCase().replace(/\s+/g, '').includes(rechercheNorm))) return false;
           }
           if (fResult && s.result !== fResult) return false;
@@ -497,6 +509,8 @@ export default function ScansPage() {
     () => filtered.slice((scanPage - 1) * SCAN_PAGE_SIZE, scanPage * SCAN_PAGE_SIZE),
     [filtered, scanPage],
   );
+
+  const resiliesFiltres = useMemo(() => filtered.filter(isResilie), [filtered]);
 
   const nouveauxCount = useMemo(() => scans.filter((s) => s.changeType === 'new').length, [scans]);
 
@@ -642,6 +656,9 @@ export default function ScansPage() {
         <StatCard value={stats.resilies} label="Total résiliés" icon="" accent="#546E7A" />
         <StatCard value={stats.suspendus} label="Total suspendus" icon="" accent="#8D6E63" />
       </div>
+
+      {/* ── Ports libres des PCO : recherche d'un PCO, ports libérés par résiliation ── */}
+      <PortsPco scans={scans} resilies={resiliesFiltres} estResilie={isResilie} />
 
       {/* ── Graphique de tendance % scanné (semaine par semaine) ── */}
       {scanHistory.length > 1 && (

@@ -11,7 +11,7 @@
 //                                       types réunis) et dérangements, dans / hors délai
 import type { Equipe, Situation } from '@/types';
 import { logoExport, nomMarque } from '@/lib/marque';
-import { isHorsDelai } from '@/utils/stats';
+import { isHorsDelai, rapportTlid, totalTlid, type VilleTypeDelaiRow } from '@/utils/stats';
 import { BAREME_OT, POINTS, delaiOT, doublonsCable } from '@/utils/points';
 import { poteauxDe } from '@/components/dashboard/commun';
 
@@ -497,4 +497,70 @@ async function exporterClassementEquipes(o: OptionsStats) {
 
   piedDePage(doc);
   doc.save(`classement_equipes_${nomFichier(o.periode)}.pdf`);
+}
+
+// ─── Rapport des délais par ville (% TLID / % TDRD), A4 portrait ─────────────
+//
+// Même en-tête que l'export de la surveillance des équipes. Trois tableaux (installations avec
+// le détail par type, relèves DRG, CST), une ligne par ville (Nouakchott d'abord).
+
+/** « 79 % » : pourcentage arrondi à l'unité, comme le modèle */
+export const pctTlid = (r: VilleTypeDelaiRow) => (r.total ? `${Math.round(r.pctDansDelai)} %` : '-');
+/** Nom de la ligne : la ville, ou le type (décalé) sous sa ville */
+export const libelleTlid = (r: VilleTypeDelaiRow) => (r.type === 'TOTAL' ? r.ville : `      ${r.type}`);
+
+/** En-tête et nom de fichier du rapport (communs au PDF et à l'Excel) */
+export function enteteTlid(o: OptionsStats) {
+  return {
+    titre: `Délais par ville - ${o.periode}`,
+    lignes: [
+      `Période : ${texteDates(o)}${o.filtres ? ` - ${o.filtres}` : ''}`,
+      '% TLID = (Moins 24H + Dans délai) / total ; % TDRD = DRG dans le délai / total. Fiches OK seulement.',
+      `Édité le ${new Date().toLocaleString('fr-FR')} par ${o.auteur}`,
+    ],
+    fichier: `delais_villes_${nomFichier(o.periode)}`,
+  };
+}
+
+export async function exporterRapportTlid(o: OptionsStats) {
+  const { jsPDF, autoTable } = await outilsPdf();
+  const r = rapportTlid(o.situations, o.equipes);
+  const e = enteteTlid(o);
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  let y = entete(doc, e.titre, e.lignes);
+
+  const tableau = (titre: string, pctLib: string, rows: VilleTypeDelaiRow[], avec24h: boolean) => {
+    y = sousTitre(doc, y, titre);
+    const cellules = (x: VilleTypeDelaiRow) => [libelleTlid(x), ...(avec24h ? [x.moins24h] : []), x.dansDelai, x.horsDelai, x.total, pctTlid(x)].map(t);
+    const nbVilles = rows.filter((x) => x.type === 'TOTAL').length;
+    const iPct = avec24h ? 5 : 4;
+    const iHors = avec24h ? 3 : 2;
+    autoTable(doc, {
+      ...STYLE,
+      startY: y,
+      pageBreak: 'auto',
+      head: [['Ville', ...(avec24h ? ['Moins 24H'] : []), 'Dans délai', 'Hors délai', 'Total', pctLib].map(t)],
+      body: rows.length ? rows.map(cellules) : [[{ content: t('Aucune fiche OK sur la période'), colSpan: iPct + 1, styles: { halign: 'center', fontStyle: 'italic', textColor: [140, 150, 160] } }]],
+      foot: nbVilles > 1 ? [cellules(totalTlid(rows))] : undefined,
+      columnStyles: { 0: { halign: 'left', cellWidth: 60 }, [iPct]: { fontStyle: 'bold' } },
+      didParseCell: (d) => {
+        if (d.section !== 'body' || !rows.length) return;
+        const ligne = rows[d.row.index];
+        if (ligne.type === 'TOTAL') {
+          d.cell.styles.fontStyle = 'bold';
+          d.cell.styles.fillColor = [241, 245, 249];
+        } else if (d.column.index === 0) d.cell.styles.textColor = [71, 85, 105];
+        if (d.column.index === iHors && ligne.horsDelai > 0) d.cell.styles.textColor = ROUGE;
+        if (d.column.index === iPct) d.cell.styles.textColor = ligne.pctDansDelai >= 90 ? VERT : ligne.pctDansDelai >= 70 ? [180, 83, 9] : ROUGE;
+      },
+    });
+    y = finY(doc) + 9;
+  };
+
+  tableau('Installations dans les délais (CPL/TRL/CMI/CLS/RLR)', '% TLID', r.installation, true);
+  tableau('Relèves DRG dans les délais', '% TDRD', r.drg, false);
+  tableau('CST dans les délais', '% TLID', r.cst, true);
+
+  piedDePage(doc);
+  doc.save(`${e.fichier}.pdf`);
 }

@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import type { Situation, Equipe, SituationNature } from '@/types';
+import { logoExport } from '@/lib/marque';
 
 export const INSTALL_DERANG_TYPES = ['CLS', 'CPL', 'RLR', 'CMI', 'TRL', 'CST'] as const;
 
@@ -325,6 +326,49 @@ export function statsDelaiDetailleParVilleEtType(situations: Situation[], equipe
     }
   });
   return rows.sort((a, b) => a.ville.localeCompare(b.ville) || (a.type === 'TOTAL' ? -1 : b.type === 'TOTAL' ? 1 : a.type.localeCompare(b.type)));
+}
+
+// ─── Rapport des délais par ville (modèle Mauritel : % TLID / % TDRD) ─────────
+// Trois tableaux, une ligne par ville (Nouakchott d'abord) :
+//   • Installations (CPL/TRL/CMI/CLS/RLR), avec une ligne par type sous la ville ;
+//   • Relèves DRG : dans / hors délai, % TDRD ;
+//   • CST : Moins 24H / dans / hors délai, % TLID.
+// % TLID = (Moins 24H + Dans délai) / total. Seulement les fiches OK (voir statsDelaiDetailleParVilleEtType).
+export const TYPES_INSTALLATION_TLID = ['CPL', 'TRL', 'CMI', 'CLS', 'RLR'];
+export const VILLE_PRINCIPALE = 'Nouakchott';
+
+export interface RapportTlid {
+  installation: VilleTypeDelaiRow[];
+  drg: VilleTypeDelaiRow[];
+  cst: VilleTypeDelaiRow[];
+}
+
+const ordreVille = (a: VilleTypeDelaiRow, b: VilleTypeDelaiRow) =>
+  Number(b.ville === VILLE_PRINCIPALE) - Number(a.ville === VILLE_PRINCIPALE) || a.ville.localeCompare(b.ville);
+
+/** Ligne « Total » (toutes villes) d'un tableau du rapport : somme des lignes TOTAL des villes */
+export function totalTlid(rows: VilleTypeDelaiRow[]): VilleTypeDelaiRow {
+  const villes = rows.filter((r) => r.type === 'TOTAL');
+  const s = villes.reduce((a, r) => ({ total: a.total + r.total, moins24h: a.moins24h + r.moins24h, dans: a.dans + r.dansDelai, hors: a.hors + r.horsDelai }), { total: 0, moins24h: 0, dans: 0, hors: 0 });
+  return {
+    ville: 'Total',
+    type: 'TOTAL',
+    total: s.total,
+    moins24h: s.moins24h,
+    dansDelai: s.dans,
+    horsDelai: s.hors,
+    pctDansDelai: s.total ? Math.round(((s.moins24h + s.dans) / s.total) * 1000) / 10 : 0,
+  };
+}
+
+export function rapportTlid(situations: Situation[], equipes: Equipe[]): RapportTlid {
+  // tri stable : l'ordre ville → TOTAL → types de statsDelaiDetailleParVilleEtType est gardé
+  const trier = (rows: VilleTypeDelaiRow[]) => [...rows].sort(ordreVille);
+  return {
+    installation: trier(statsDelaiDetailleParVilleEtType(situations, equipes, TYPES_INSTALLATION_TLID)),
+    drg: trier(statsDelaiDetailleParVilleEtType(situations, equipes, ['DRG'])),
+    cst: trier(statsDelaiDetailleParVilleEtType(situations, equipes, ['CST'])),
+  };
 }
 
 // ─── Backlog du jour, par ancienneté (façon "MES du J" / "DRG Relevés du J") ───
@@ -786,4 +830,80 @@ export async function exportStatsToExcel(opts: {
 
   const buffer = await workbook.xlsx.writeBuffer();
   downloadWorkbookBuffer(buffer as ArrayBuffer, opts.fileName);
+}
+// ─── Rapport des délais par ville : export Excel (A4 portrait) ───────────────
+// En-tête comme les exports PDF (logo à gauche, titre et sous-titres, filet bleu), puis les
+// trois tableaux de rapportTlid, prêts à imprimer sur une page A4.
+export async function exportRapportTlidExcel(r: RapportTlid, entete: { titre: string; lignes: string[]; fichier: string }) {
+  const BLEU = 'FF1565C0';
+  const workbook = new ExcelJS.Workbook();
+  const ws = workbook.addWorksheet('Délais par ville', {
+    pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 } },
+  });
+  ws.columns = [{ width: 26 }, { width: 13 }, { width: 13 }, { width: 13 }, { width: 11 }, { width: 11 }];
+  const bord = { style: 'thin' as const, color: { argb: 'FFCBD5E1' } };
+  const cadre = { top: bord, left: bord, bottom: bord, right: bord };
+
+  // en-tête : logo (colonne A), titre et sous-titres (B à F), filet bleu
+  try {
+    const l = logoExport();
+    const h = 62;
+    const logoId = workbook.addImage({ base64: l.base64, extension: l.extension });
+    ws.addImage(logoId, { tl: { col: 0.1, row: 0.2 }, ext: { width: Math.min(Math.round(h * l.ratio), 180), height: h } });
+  } catch {
+    /* logo illisible : le rapport reste utilisable */
+  }
+  const titre = ws.getCell('B1');
+  titre.value = entete.titre;
+  titre.font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
+  entete.lignes.forEach((txt, i) => {
+    const c = ws.getCell(`B${i + 2}`);
+    c.value = txt;
+    c.font = { size: 9, color: { argb: 'FF5A6473' } };
+  });
+  for (let i = 1; i <= Math.max(4, entete.lignes.length + 1); i++) ws.mergeCells(`B${i}:F${i}`);
+  const filet = Math.max(5, entete.lignes.length + 2);
+  for (let c = 1; c <= 6; c++) ws.getRow(filet).getCell(c).border = { bottom: { style: 'medium', color: { argb: BLEU } } };
+  ws.addRow([]);
+
+  const pct = (x: VilleTypeDelaiRow) => (x.total ? x.pctDansDelai / 100 : null);
+  const tableau = (titreTableau: string, pctLib: string, rows: VilleTypeDelaiRow[], avec24h: boolean) => {
+    const t = ws.addRow([titreTableau]);
+    t.font = { bold: true, size: 11, color: { argb: BLEU } };
+    const cols = ['Ville', ...(avec24h ? ['Moins 24H'] : []), 'Dans délai', 'Hors délai', 'Total', pctLib];
+    const head = ws.addRow(cols);
+    head.eachCell((c) => {
+      c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: BLEU } };
+      c.alignment = { horizontal: 'center', vertical: 'middle' };
+      c.border = cadre;
+    });
+    const ligne = (x: VilleTypeDelaiRow, pied = false) => {
+      const row = ws.addRow([x.type === 'TOTAL' ? x.ville : x.type, ...(avec24h ? [x.moins24h] : []), x.dansDelai, x.horsDelai, x.total, pct(x)]);
+      const ville = x.type === 'TOTAL';
+      row.eachCell({ includeEmpty: true }, (c, n) => {
+        if (n > cols.length) return;
+        c.border = cadre;
+        c.alignment = n === 1 ? { horizontal: 'left', indent: ville ? 0 : 2 } : { horizontal: 'center' };
+        c.font = { bold: ville || n === cols.length, color: n === 1 && !ville ? { argb: 'FF475569' } : undefined };
+        if (pied) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+        else if (ville) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+      });
+      const p = row.getCell(cols.length);
+      p.numFmt = '0%';
+      if (x.total) p.font = { bold: true, color: { argb: x.pctDansDelai >= 90 ? 'FF2E7D32' : x.pctDansDelai >= 70 ? 'FFB45309' : 'FFC62828' } };
+      if (x.horsDelai > 0) row.getCell(avec24h ? 4 : 3).font = { bold: ville, color: { argb: 'FFC62828' } };
+    };
+    if (!rows.length) ws.addRow(['Aucune fiche OK sur la période']).font = { italic: true, color: { argb: 'FF8C96A0' } };
+    rows.forEach((x) => ligne(x));
+    if (rows.filter((x) => x.type === 'TOTAL').length > 1) ligne(totalTlid(rows), true);
+    ws.addRow([]);
+  };
+
+  tableau('Installations dans les délais (CPL/TRL/CMI/CLS/RLR)', '% TLID', r.installation, true);
+  tableau('Relèves DRG dans les délais', '% TDRD', r.drg, false);
+  tableau('CST dans les délais', '% TLID', r.cst, true);
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  downloadWorkbookBuffer(buffer as ArrayBuffer, `${entete.fichier}.xlsx`);
 }

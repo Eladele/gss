@@ -5,6 +5,7 @@ import { BANQUES } from '@/data';
 import { exportEmployesListExcel } from '@/utils/leaves';
 import type { Employee } from '@/types';
 import { BadgeSuspendu, BoutonSuspension } from '@/components/SuspensionSalaire';
+import { AugmentationGroupee, BoutonSalaire } from '@/components/HistoriqueSalaire';
 
 const SOLDE_ANNUEL = 22; // jours de congé annuel de référence / an
 
@@ -32,6 +33,21 @@ export default function EmployesPage() {
   const editEmployee = useAppStore((s) => s.editEmployee);
   const removeEmployee = useAppStore((s) => s.removeEmployee);
   const { showToast } = useToast();
+  const role = useAppStore((s) => s.user?.role);
+  const superadmin = useAppStore((s) => s.user?.superadmin);
+  // augmentation groupée : admin, directeur, super-admin (comme le bouton « Salaire »)
+  const gereSalaires = !!superadmin || role === 'admin' || role === 'directeur';
+
+  // Sélection pour l'augmentation groupée
+  const [selection, setSelection] = useState<Set<string>>(new Set());
+  const [groupeModal, setGroupeModal] = useState(false);
+  const basculer = (id: string) =>
+    setSelection((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
 
   useEffect(() => {
     loadEmployees();
@@ -177,6 +193,11 @@ export default function EmployesPage() {
           <Button variant="outline" onClick={handleExportExcel}>
             Exporter la liste (Excel)
           </Button>
+          {gereSalaires && (
+            <Button variant="outline" onClick={() => setGroupeModal(true)}>
+              Augmentation groupée{selection.size ? ` (${selection.size})` : ''}
+            </Button>
+          )}
           <Button onClick={openNew}>
             Nouvel Employé
           </Button>
@@ -248,6 +269,22 @@ export default function EmployesPage() {
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-slate-500 text-xs uppercase border-b border-slate-100">
                 <tr>
+                  {gereSalaires && (
+                    <th className="pl-3 py-3 w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Sélectionner tous les employés affichés"
+                        checked={filtered.length > 0 && filtered.every((e) => selection.has(e.id))}
+                        onChange={(ev) =>
+                          setSelection((s) => {
+                            const n = new Set(s);
+                            filtered.forEach((e) => (ev.target.checked ? n.add(e.id) : n.delete(e.id)));
+                            return n;
+                          })
+                        }
+                      />
+                    </th>
+                  )}
                   <th className="px-3 py-3 text-left">Employé</th>
                   <th className="px-3 py-3 text-left">Poste</th>
                   <th className="px-3 py-3 text-left">Équipe / Ville</th>
@@ -269,7 +306,12 @@ export default function EmployesPage() {
                   const loanInfo = activeLoansByEmp.get(e.id);
 
                   return (
-                    <tr key={e.id} className="hover:bg-slate-50/60 transition-colors">
+                    <tr key={e.id} className={`hover:bg-slate-50/60 transition-colors ${selection.has(e.id) ? 'bg-blue-50/60' : ''}`}>
+                      {gereSalaires && (
+                        <td className="pl-3 py-2.5">
+                          <input type="checkbox" aria-label={`Sélectionner ${e.name}`} checked={selection.has(e.id)} onChange={() => basculer(e.id)} />
+                        </td>
+                      )}
                       <td className="px-3 py-2.5">
                         <div className="flex items-center gap-2.5">
                           <div
@@ -351,6 +393,7 @@ export default function EmployesPage() {
                       </td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="flex gap-1.5 justify-end items-center">
+                          <BoutonSalaire e={e} />
                           <BoutonSuspension e={e} />
                           <BtnEdit onClick={() => openEdit(e)} />
                           <BtnDelete
@@ -371,6 +414,16 @@ export default function EmployesPage() {
           </div>
         )}
       </Card>
+
+      {gereSalaires && groupeModal && (
+        <AugmentationGroupee
+          open={groupeModal}
+          onClose={() => setGroupeModal(false)}
+          selection={employees.filter((e) => selection.has(e.id))}
+          tous={employees}
+          onFait={() => setSelection(new Set())}
+        />
+      )}
 
       {/* ── Modal Création / Édition Employé ── */}
       <Modal

@@ -17,6 +17,8 @@ import {
   statsDelaiDetailleParVilleEtType,
   statsBacklogParAnciennete,
   statsNonOk,
+  rapportTlid,
+  exportRapportTlidExcel,
   type PeriodFilter,
 } from '@/utils/stats';
 import { Card, Button, Select, useToast } from '@/components/ui';
@@ -24,7 +26,7 @@ import { errMsg } from '@/utils';
 import VueEnsemble from '@/components/dashboard/VueEnsemble';
 import RapportsDetailles from '@/components/dashboard/RapportsDetailles';
 import ProgressionEquipes from '@/components/dashboard/ProgressionEquipes';
-import { exporterStatsDelais, fr } from '@/utils/rapportPdf';
+import { enteteTlid, exporterRapportTlid, exporterStatsDelais, fr } from '@/utils/rapportPdf';
 import { fetchPenalites } from '@/lib/programmeService';
 import {
   ANNEES_SELECT,
@@ -90,7 +92,7 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
     setVilleVue(user.villeScope);
     setFVille(user.villeScope ?? '');
   }
-  const [pdfEnCours, setPdfEnCours] = useState<'villes' | 'equipes' | null>(null);
+  const [pdfEnCours, setPdfEnCours] = useState<'villes' | 'equipes' | 'tlid' | 'tlidExcel' | null>(null);
 
   const period: PeriodFilter = useMemo(
     () => (preset === 'custom' ? { from: customFrom, to: customTo } : preset === 'date' ? { from: jourChoisi, to: jourChoisi } : presetToRange(preset)),
@@ -189,6 +191,20 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
     }
   };
 
+  // délais par ville (% TLID / % TDRD), en PDF A4 ou en Excel, même en-tête que la surveillance
+  const exporterTlid = async (format: 'pdf' | 'excel') => {
+    setPdfEnCours(format === 'pdf' ? 'tlid' : 'tlidExcel');
+    try {
+      const o = { situations: scopedAll, periode: periodePdf, du: period.from, au: period.to, equipes, villeDe, filtres: filtresTexte, auteur: user.name };
+      if (format === 'pdf') await exporterRapportTlid(o);
+      else await exportRapportTlidExcel(rapportTlid(o.situations, o.equipes), enteteTlid(o));
+    } catch (e) {
+      showToast('Export impossible : ' + errMsg(e), 'error');
+    } finally {
+      setPdfEnCours(null);
+    }
+  };
+
   const setMois = (annee: string, mois: string) => {
     const lastDay = new Date(Number(annee), Number(mois), 0).getDate();
     setCustomFrom(`${annee}-${mois}-01`);
@@ -213,6 +229,12 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
           </Button>
           <Button variant="outline" size="sm" onClick={() => exporterPdf('equipes')} disabled={scopedAll.length === 0 || !!pdfEnCours} title={`Toutes les équipes : faites, non faites, en cours, en retard, hors délai chef et officiel — ${periodePdf}`}>
             <FileDown className="w-4 h-4 mr-1 inline" /> {pdfEnCours === 'equipes' ? 'PDF…' : 'PDF classement équipes'}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => exporterTlid('pdf')} disabled={scopedAll.length === 0 || !!pdfEnCours} title={`% TLID installations et CST, % TDRD relèves DRG, par ville (A4) — ${periodePdf}`}>
+            <FileDown className="w-4 h-4 mr-1 inline" /> {pdfEnCours === 'tlid' ? 'PDF…' : 'PDF TLID villes'}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => exporterTlid('excel')} disabled={scopedAll.length === 0 || !!pdfEnCours} title={`% TLID installations et CST, % TDRD relèves DRG, par ville — ${periodePdf}`}>
+            <FileSpreadsheet className="w-4 h-4 mr-1 inline" /> {pdfEnCours === 'tlidExcel' ? 'Excel…' : 'Excel TLID villes'}
           </Button>
           <Button variant="outline" size="sm" onClick={exporterExcel} disabled={scoped.length === 0}>
             <FileSpreadsheet className="w-4 h-4 mr-1 inline" /> Excel

@@ -22,6 +22,8 @@ import {
   createEmployee,
   updateEmployee,
   suspendreSalaire as suspendreSalaireService,
+  modifierSalaire as modifierSalaireService,
+  modifierSalairesGroupe as modifierSalairesGroupeService,
   deleteEmployee,
   fetchLeaves,
   createLeave,
@@ -145,6 +147,10 @@ interface AppState {
   addEmployee: (emp: Partial<Employee>) => Promise<void>;
   editEmployee: (id: string, emp: Partial<Employee>) => Promise<void>;
   suspendreSalaire: (id: string, suspendu: boolean, motif?: string) => Promise<void>;
+  /** augmente (ou corrige) le salaire net ; l'ancien montant est gardé dans l'historique */
+  modifierSalaire: (id: string, montant: number, motif: string, dateEffet: string) => Promise<void>;
+  /** augmentation groupée (% et/ou + MRU) ; renvoie le nombre de salaires modifiés */
+  modifierSalairesGroupe: (ids: string[], pourcent: number, hausse: number, motif: string, dateEffet: string) => Promise<number>;
   removeEmployee: (id: string) => Promise<void>;
   addLeave: (leave: Partial<LeaveRecord>) => Promise<void>;
   editLeave: (id: string, leave: Partial<LeaveRecord>) => Promise<void>;
@@ -603,6 +609,17 @@ setDirectorSignature: async (base64) => {
         await suspendreSalaireService(id, suspendu, motif);
         const patch = { salaireSuspendu: suspendu, motifSuspension: suspendu ? motif.trim() : '', suspenduLe: suspendu ? new Date().toISOString() : undefined };
         set((s) => ({ employees: s.employees.map((e) => (e.id === id ? { ...e, ...patch } : e)) }));
+      },
+
+      modifierSalaire: async (id, montant, motif, dateEffet) => {
+        await modifierSalaireService(id, montant, motif, dateEffet, get().user?.name ?? '');
+        set((s) => ({ employees: s.employees.map((e) => (e.id === id ? { ...e, montant } : e)) }));
+      },
+
+      modifierSalairesGroupe: async (ids, pourcent, hausse, motif, dateEffet) => {
+        const nb = await modifierSalairesGroupeService(ids, pourcent, hausse, motif, dateEffet, get().user?.name ?? '');
+        set({ employees: await fetchEmployees() }); // montants arrondis par la base
+        return nb;
       },
 
       removeEmployee: async (id) => {
