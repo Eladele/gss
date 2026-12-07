@@ -31,6 +31,7 @@ import {
   type MotifPrecedent,
   signalerFauxOk,
   situationsOuvertes,
+  fichesOuvertesParFgp,
   subscribeProgramme,
 } from '@/lib/programmeService';
 import { HistoriqueMotifs, MotifsPrecedents } from '@/components/programme/Historique';
@@ -51,6 +52,8 @@ import {
   peutModifierZoneDis,
   peutSignalerFauxOk,
   zoneDuDis,
+  cstRemplaceDerangement,
+  repetitionsDuLot,
   type MotifFauxOk,
 } from '@/utils/programme';
 import { POINTS, REGLAGES_PROGRAMME, delaiOT, estPrioritaire, estSoir, fmtPts, jourCourt, jourOuvreSuivant, jourRemise, motPoint, ptsTexte } from '@/utils/points';
@@ -73,6 +76,10 @@ type Item = ParsedOT & {
   precedents?: MotifPrecedent[];
   /** commentaire du superviseur pour le chef, enregistré avec la distribution */
   note?: string;
+  /** le FGP a déjà une fiche ouverte au programme : l'OT n'est pas répété (ignoré) */
+  repete?: { numeroOt: string | null; equipe: string; date: string; type: string };
+  /** OT CST : dérangements ouverts du même FGP qu'il remplace (retirés du programme à l'envoi) */
+  remplace?: { id: string; numeroOt: string | null; equipe: string }[];
   include: boolean;
 };
 type Row = Pick<
@@ -353,11 +360,12 @@ export default function DistributionPage() {
       const horsVille = parsed.filter((p) => p.equipe && !equipeOk(p.equipe)).length;
       const fresh = parsed.filter((p) => p.numeroOt && (!p.equipe || equipeOk(p.equipe)) && !seen.has(p.numeroOt) && (seen.add(p.numeroOt), true));
       if (horsVille) showToast(`${horsVille} fiche${horsVille > 1 ? 's' : ''} hors de ${ville} ignorée${horsVille > 1 ? 's' : ''}`, 'info');
-      const [deja, ouvertes, precedents] = await Promise.all([
+      const [deja, ouvertes, precedents, ouvertesFgp] = await Promise.all([
         existingNumeros(fresh.map((p) => p.numeroOt)),
         situationsOuvertes(fresh.map((p) => p.fgp)),
         // motifs passés de la ligne : sans bloquer la lecture si la requête échoue
         fetchMotifsPrecedents(fresh.map((p) => p.fgp)).catch(() => new Map<string, MotifPrecedent[]>()),
+        fichesOuvertesParFgp(fresh.map((p) => p.fgp)),
       ]);
       fresh.forEach((p) => {
         const prec = precedents.get(p.fgp.trim());
@@ -368,11 +376,24 @@ export default function DistributionPage() {
         else if (d) Object.assign(p, { deja: { equipe: d.equipe, date: d.date, dis: d.dis }, include: false });
         const ex = ouvertes.get(`${p.fgp}|${p.nature}`);
         if (ex && !d) Object.assign(p, { existante: { equipe: ex.equipe ?? '', type: ex.type }, equipe: p.equipe || ex.equipe || '' });
+        if (p.deja) return;
+        // un OT n'est pas répété : le FGP a déjà une fiche ouverte (autre que la situation Excel
+        // que l'OT complète) → ignoré, sauf un OT CST qui remplace le dérangement ouvert
+        const autres = (ouvertesFgp.get(p.fgp.trim()) ?? []).filter((f) => f.id !== ex?.id && f.id !== d?.id);
+        if (!autres.length) return;
+        if (cstRemplaceDerangement(p, autres)) p.remplace = autres.map((f) => ({ id: f.id, numeroOt: f.numeroOt, equipe: f.equipe }));
+        else Object.assign(p, { repete: { numeroOt: autres[0].numeroOt, equipe: autres[0].equipe, date: autres[0].date, type: autres[0].type }, include: false });
       });
       setItems((cur) => [...cur, ...fresh]);
       const nbDeja = fresh.filter((p) => p.deja).length;
+      const nbRepete = fresh.filter((p) => p.repete).length;
+      const nbCst = fresh.filter((p) => p.remplace).length;
       if (!parsed.length) showToast('Aucune fiche OT reconnue dans ce PDF', 'error');
-      else showToast(`${fresh.length} fiche${fresh.length > 1 ? 's' : ''} lue${fresh.length > 1 ? 's' : ''}${nbDeja ? ` · ${nbDeja} déjà distribuée${nbDeja > 1 ? 's' : ''}` : ''}`, 'success');
+      else
+        showToast(
+          `${fresh.length} fiche${fresh.length > 1 ? 's' : ''} lue${fresh.length > 1 ? 's' : ''}${nbDeja ? ` · ${nbDeja} déjà distribuée${nbDeja > 1 ? 's' : ''}` : ''}${nbRepete ? ` · ${nbRepete} FGP déjà au programme (ignoré${nbRepete > 1 ? 's' : ''})` : ''}${nbCst ? ` · ${nbCst} CST remplace${nbCst > 1 ? 'nt' : ''} un dérangement` : ''}`,
+          'success',
+        );
     } catch (e) {
       showToast('Lecture du PDF impossible — ' + errMsg(e), 'error');
     } finally {
@@ -393,9 +414,13 @@ export default function DistributionPage() {
     }
   };
 
+  // un OT n'est pas répété : dans les OT lus, même FGP deux fois → seul le premier part (un CST écarte le dérangement)
+  const repeteDansLot = useMemo(() => repetitionsDuLot(items.filter((i) => i.include && !i.deja && !i.repete)), [items]);
+  /** OT qui ne part pas : déjà distribué, FGP déjà au programme, ou répété dans les OT lus */
+  const bloquee = (i: Item) => !!i.deja || !!i.repete || repeteDansLot.has(i.key);
   const update = (key: string, patch: Partial<Item>) => setItems((cur) => cur.map((i) => (i.key === key ? { ...i, ...patch } : i)));
   // commentaire commun : toutes les fiches lues ('' = tous les PDF) ou celles d'un PDF, sauf les déjà distribuées
-  const dansPdf = (i: Item, fichier: string) => !i.deja && (!fichier || i.sourceFichier === fichier);
+  const dansPdf = (i: Item, fichier: string) => !bloquee(i) && (!fichier || i.sourceFichier === fichier);
   const fichiersLus = useMemo(() => [...new Set(items.map((i) => i.sourceFichier))], [items]);
   const noteGroupee = (fichier: string, note: string) => {
     const n = items.filter((i) => dansPdf(i, fichier)).length;
@@ -404,7 +429,7 @@ export default function DistributionPage() {
   };
   const choisirZone = (zone: string, equipe: string) => {
     if (equipe === '__plusieurs') return;
-    setItems((cur) => cur.map((i) => ((i.zone || '') === zone && !i.deja ? { ...i, equipe } : i)));
+    setItems((cur) => cur.map((i) => ((i.zone || '') === zone && !i.deja && !i.repete ? { ...i, equipe } : i)));
   };
   const retenirZone = async (zone: string, equipe: string) => {
     try {
@@ -415,7 +440,7 @@ export default function DistributionPage() {
       showToast(errMsg(e), 'error');
     }
   };
-  const toSend = items.filter((i) => i.include && !i.deja);
+  const toSend = items.filter((i) => i.include && !bloquee(i));
   const missingTeam = toSend.filter((i) => !i.equipe);
   const groups = useMemo(() => {
     const m = new Map<string, Item[]>();
@@ -432,6 +457,9 @@ export default function DistributionPage() {
       const { crees, completees, lignesRefusees } = nouvelles.length
         ? await distribuer(nouvelles, dateProgramme, user)
         : { crees: 0, completees: 0, lignesRefusees: [] };
+      // CST distribuées : les dérangements ouverts du même FGP sont retirés du programme
+      const remplaces = toSend.flatMap((i) => i.remplace?.map((r) => r.id) ?? []);
+      if (remplaces.length) await deleteOts(remplaces);
       // fiches déjà « non faites » : renvoyées équipe par équipe, motif passé gardé
       let renvoyees = 0;
       // la ligne prend le DIS, la zone et les contacts du nouvel OT (ex. nouveau DIS après une CST)
@@ -1188,7 +1216,7 @@ export default function DistributionPage() {
           <ParZone items={items} equipeNames={equipeNames} zoneEquipe={zoneEquipe} colorOf={colorOf} onChoose={choisirZone} onRemember={retenirZone} />
 
           {groups.map(([equipe, list]) => {
-            const active = list.filter((i) => i.include && !i.deja);
+            const active = list.filter((i) => i.include && !bloquee(i));
             return (
               <Card key={equipe || 'none'} className={equipe ? '' : 'border-amber-300'}>
                 <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
@@ -1211,12 +1239,12 @@ export default function DistributionPage() {
                   )}
                 </div>
                 {list.map((i) => (
-                  <div key={i.key} className={`flex items-center gap-3 px-4 py-2.5 border-b border-slate-100 last:border-0 ${!i.include || i.deja ? 'opacity-50' : ''}`}>
+                  <div key={i.key} className={`flex items-center gap-3 px-4 py-2.5 border-b border-slate-100 last:border-0 ${!i.include || bloquee(i) ? 'opacity-50' : ''}`}>
                     <input
                       type="checkbox"
                       aria-label={`Inclure FGP ${i.fgp}`}
-                      checked={i.include && !i.deja}
-                      disabled={!!i.deja}
+                      checked={i.include && !bloquee(i)}
+                      disabled={bloquee(i)}
                       onChange={(e) => update(i.key, { include: e.target.checked })}
                     />
                     <div className="min-w-0 flex-1">
@@ -1299,6 +1327,24 @@ export default function DistributionPage() {
                           {i.renvoi.equipe ? ` (${i.renvoi.equipe})` : ''}
                           {i.renvoi.motif ? ` : ${i.renvoi.motif}` : ''}
                           {i.renvoi.commentaire ? ` — « ${i.renvoi.commentaire} »` : ''} · renvoyée
+                        </span>
+                      )}
+                      {i.repete && (
+                        <span className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded px-1.5 py-0.5 text-right" title="Un OT n’est pas répété : ce FGP a déjà une fiche ouverte au programme">
+                          Déjà au programme{i.repete.numeroOt ? ` (OT ${i.repete.numeroOt}` : ' ('}
+                          {i.repete.type ? ` · ${i.repete.type}` : ''}
+                          {i.repete.equipe ? ` · ${i.repete.equipe}` : ''}
+                          {i.repete.date ? ` · ${frDate(i.repete.date)}` : ''}) · ignoré
+                        </span>
+                      )}
+                      {repeteDansLot.has(i.key) && (
+                        <span className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded px-1.5 py-0.5 text-right">
+                          Ignoré : {repeteDansLot.get(i.key)}
+                        </span>
+                      )}
+                      {i.remplace && !bloquee(i) && (
+                        <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 text-right" title="La CST remplace le dérangement ouvert du même FGP : il sera retiré du programme à l’envoi (son historique est gardé)">
+                          CST : remplace le dérangement {i.remplace.map((r) => (r.numeroOt ? `OT ${r.numeroOt}` : 'ouvert') + (r.equipe ? ` (${r.equipe})` : '')).join(', ')}
                         </span>
                       )}
                       {i.existante && !i.deja && (

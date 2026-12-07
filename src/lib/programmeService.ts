@@ -203,6 +203,45 @@ export async function situationsOuvertes(fgps: string[]): Promise<Map<string, Si
   return out;
 }
 
+/** Fiche encore ouverte (à faire, en cours, urgente) d'un FGP : un OT ne peut pas être répété */
+export interface FicheOuverteFgp {
+  id: string;
+  numeroOt: string | null;
+  nature: 'installation' | 'derangement';
+  type: string;
+  equipe: string;
+  date: string;
+}
+
+/** Fiches ouvertes de ces FGP (avec ou sans OT), par FGP */
+export async function fichesOuvertesParFgp(fgps: string[]): Promise<Map<string, FicheOuverteFgp[]>> {
+  const out = new Map<string, FicheOuverteFgp[]>();
+  const liste = [...new Set(fgps.map((f) => f.trim()).filter(Boolean))];
+  for (let i = 0; i < liste.length; i += 200) {
+    const { data, error } = await supabase
+      .from(VUE)
+      .select('id, fgp, numero_ot, nature, type, equipe, date_programme')
+      .in('fgp', liste.slice(i, i + 200))
+      .in('status', OUVERT);
+    if (error) throw dbError(error, 'Vérification des fiches ouvertes impossible');
+    for (const r of data ?? []) {
+      const fgp = String(r.fgp ?? '').trim();
+      out.set(fgp, [
+        ...(out.get(fgp) ?? []),
+        {
+          id: r.id as string,
+          numeroOt: (r.numero_ot as string) ?? null,
+          nature: r.nature === 'derangement' ? 'derangement' : 'installation',
+          type: (r.type as string) ?? '',
+          equipe: (r.equipe as string) ?? '',
+          date: (r.date_programme as string) ?? '',
+        },
+      ]);
+    }
+  }
+  return out;
+}
+
 /** Distribue les fiches : un OT complète la situation ouverte existante de son FGP,
  *  sinon une nouvelle situation est créée. La ligne (client, DIS) et l'ONT sont
  *  enregistrés une seule fois et reliés à la situation. Deux requêtes au plus sur les

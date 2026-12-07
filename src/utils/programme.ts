@@ -248,6 +248,44 @@ export function applicationIdDepuisDis(dis: string | null | undefined): Applicat
   return { id: `${APP_ID_PREFIXE}/${serie - 1}/${onuId}`, hub, serie, portOlt: serie - 1, onuId };
 }
 
+// ─── Un OT n'est pas répété au programme ─────────────────────────────────────
+// Un FGP n'a qu'une fiche ouverte (à faire, en cours, urgente) à la fois : un nouvel OT pour un FGP
+// qui en a déjà une est refusé. Seule exception : un OT CST (changement de constitution) remplace
+// le ou les dérangements ouverts du même FGP (le dérangement est retiré du programme).
+export const estOtCst = (o: { typeOt?: string }) => (o.typeOt ?? '').trim().toUpperCase() === 'CST';
+
+/** L'OT est-il un CST qui remplace les fiches ouvertes de son FGP (toutes des dérangements) ? */
+export function cstRemplaceDerangement(ot: { typeOt?: string }, ouvertes: { nature: string }[]): boolean {
+  return estOtCst(ot) && ouvertes.length > 0 && ouvertes.every((o) => o.nature === 'derangement');
+}
+
+/**
+ * Même règle dans les OT lus avant la distribution (plusieurs PDF) : par FGP, un CST écarte les
+ * dérangements, puis seul le premier OT restant part. Renvoie la clé de chaque OT écarté et la raison.
+ */
+export function repetitionsDuLot(lot: { key: string; fgp: string; typeOt?: string; nature: string; numeroOt?: string }[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const parFgp = new Map<string, typeof lot>();
+  for (const o of lot) {
+    const f = o.fgp.trim();
+    if (f) parFgp.set(f, [...(parFgp.get(f) ?? []), o]);
+  }
+  for (const groupe of parFgp.values()) {
+    if (groupe.length < 2) continue;
+    const cst = groupe.find(estOtCst);
+    let reste = groupe;
+    if (cst) {
+      reste = groupe.filter((o) => {
+        const remplace = o !== cst && o.nature === 'derangement' && !estOtCst(o);
+        if (remplace) out.set(o.key, `remplacé par la CST (OT ${cst.numeroOt || '?'})`);
+        return !remplace;
+      });
+    }
+    reste.slice(1).forEach((o) => out.set(o.key, `même FGP que l’OT ${reste[0].numeroOt || '?'} : un OT n’est pas répété`));
+  }
+  return out;
+}
+
 // ─── Règle inverse : Port ID + ONU ID du scan → PCO et port ──────────────────
 // Même règle que l'Application ID, lue dans l'autre sens (zone du scan = 6 premiers caractères du DIS) :
 //   • série = Port ID + 1 (Port ID 0 à 15) ; hub = Port ID ÷ 4 + 1 (0-3 → hub 1, 4-7 → hub 2…) ;
