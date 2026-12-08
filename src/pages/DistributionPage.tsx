@@ -13,6 +13,7 @@ import {
   fetchFichesOuvertes,
   fetchProgramme,
   marquerUrgent,
+  marquerUrgentsParOt,
   rattraperControles,
   reassign,
   majLignesDepuisOt,
@@ -76,6 +77,8 @@ type Item = ParsedOT & {
   precedents?: MotifPrecedent[];
   /** commentaire du superviseur pour le chef, enregistré avec la distribution */
   note?: string;
+  /** coché à l'import : la fiche part en cas urgent (alerte au chef) */
+  urgent?: boolean;
   /** le FGP a déjà une fiche ouverte au programme : l'OT n'est pas répété (ignoré) */
   repete?: { numeroOt: string | null; equipe: string; date: string; type: string };
   /** OT CST : dérangements ouverts du même FGP qu'il remplace (retirés du programme à l'envoi) */
@@ -262,7 +265,7 @@ function Info({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
-/** Fiche OT : FGP, nom, compte client, contact, DIS (avec son hub), zone / PCO */
+/** Fiche OT : FGP, nom, compte client, contact, DIS (avec son hub ; la zone et le PCO sont dans le DIS) */
 function RowCells({ o, prioritaire, isUrgent }: { o: Row; prioritaire?: boolean; isUrgent?: boolean }) {
   const hub = hubDe(o);
   return (
@@ -283,7 +286,7 @@ function RowCells({ o, prioritaire, isUrgent }: { o: Row; prioritaire?: boolean;
         <span className="font-mono text-sm font-black text-slate-900">{ligneLabel(o)}</span>
         <span className="text-sm font-semibold text-slate-700 truncate">{o.clientNom || '—'}</span>
       </div>
-      <dl className="mt-1.5 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-1">
+      <dl className="mt-1.5 grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1">
         <Info label="Compte client">
           <span className="font-mono font-semibold">{o.clientCode || '—'}</span>
         </Info>
@@ -298,12 +301,6 @@ function RowCells({ o, prioritaire, isUrgent }: { o: Row; prioritaire?: boolean;
               Ancien DIS : <span className="font-mono">{o.ancienDis}</span>
             </span>
           )}
-        </Info>
-        <Info label="Zone · PCO">
-          <span className="font-mono">
-            {o.zone || '?'}
-            {o.pco ? ` · ${o.pco}${o.port ? `-${o.port}` : ''}` : ''}
-          </span>
         </Info>
       </dl>
       {(o.ontSerials[0] || (o.nature === 'installation' && o.cableFibreM)) && (
@@ -491,6 +488,18 @@ export default function DistributionPage() {
             .join(' | ')}${refus.length > 3 ? ' …' : ''}`,
           'warning',
         );
+      // cochés « Urgent » à l'import : passés en cas urgent après la distribution (alerte au chef)
+      const urgents = toSend.filter((i) => i.urgent);
+      if (urgents.length)
+        try {
+          const nU = await marquerUrgentsParOt(
+            urgents.filter((i) => !i.renvoi).map((i) => i.numeroOt),
+            urgents.filter((i) => i.renvoi).map((i) => i.renvoi!.id),
+          );
+          showToast(`${nU} fiche${nU > 1 ? 's' : ''} en cas urgent : les chefs d’équipe sont alertés`, 'warning');
+        } catch (e) {
+          showToast(errMsg(e), 'error');
+        }
       // commentaires pour les chefs : la distribution est déjà faite, une erreur ici ne l'annule pas
       try {
         await enregistrerNotesParOt(Object.fromEntries(nouvelles.filter((i) => i.note).map((i) => [i.numeroOt, i.note!])));
@@ -581,6 +590,7 @@ export default function DistributionPage() {
   const [rq, setRq] = useState('');
   const [resultatsBruts, setResultats] = useState<ProgrammeOT[] | null>(null);
   const resultats = rq.trim().length >= 2 ? resultatsBruts : null;
+  const [resOuvert, setResOuvert] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const refreshRef = useRef<() => void>(() => undefined);
   /** Recharge tout de suite (en plus du temps réel) après une action */
@@ -1248,7 +1258,7 @@ export default function DistributionPage() {
                       onChange={(e) => update(i.key, { include: e.target.checked })}
                     />
                     <div className="min-w-0 flex-1">
-                      <RowCells o={i} prioritaire={!!i.dateRecu && estPrioritaire(i.dateRecu, i.nature, jourRemise(null, dateProgramme))} />
+                      <RowCells o={i} isUrgent={i.urgent} prioritaire={!!i.dateRecu && estPrioritaire(i.dateRecu, i.nature, jourRemise(null, dateProgramme))} />
                       <MotifsPrecedents liste={i.precedents} />
                       {(() => {
                         // CST dans l'historique (fiche à renvoyer ou déjà renvoyée) : le DIS de l'OT (avec son
@@ -1298,8 +1308,13 @@ export default function DistributionPage() {
                         ) : null;
                       })()}
                       {!i.deja && (
-                        <div className="mt-1 flex">
+                        <div className="mt-1 flex flex-wrap items-center gap-2">
                           <NoteChefEditeur note={i.note ?? ''} onSave={(note) => update(i.key, { note })} />
+                          {/* contact ajouté avant l'envoi : enregistré sur la ligne avec la distribution, en premier */}
+                          <AjoutContact
+                            compact
+                            onAjouter={async (tel) => update(i.key, { telephones: [tel, ...i.telephones.filter((t) => t !== tel)] })}
+                          />
                         </div>
                       )}
                     </div>
@@ -1309,14 +1324,27 @@ export default function DistributionPage() {
                           Déjà envoyé à {i.deja.equipe || '?'} le {frDate(i.deja.date)}
                         </span>
                       ) : (
-                        <Select aria-label="Équipe" className="!py-1 !text-xs" value={i.equipe} onChange={(e) => update(i.key, { equipe: e.target.value })}>
-                          <option value="">— Équipe —</option>
-                          {equipeNames.map((n) => (
-                            <option key={n} value={n}>
-                              {n}
-                            </option>
-                          ))}
-                        </Select>
+                        <>
+                          <Select aria-label="Équipe" className="!py-1 !text-xs" value={i.equipe} onChange={(e) => update(i.key, { equipe: e.target.value })}>
+                            <option value="">— Équipe —</option>
+                            {equipeNames.map((n) => (
+                              <option key={n} value={n}>
+                                {n}
+                              </option>
+                            ))}
+                          </Select>
+                          {!bloquee(i) && (
+                            <label
+                              className={`inline-flex items-center gap-1 text-[11px] font-bold rounded-full border px-2 py-0.5 cursor-pointer select-none ${
+                                i.urgent ? 'bg-orange-600 text-white border-orange-600' : 'bg-white text-orange-700 border-orange-300 hover:bg-orange-50'
+                              }`}
+                              title="La fiche part en cas urgent : le chef d’équipe reçoit une alerte"
+                            >
+                              <input type="checkbox" className="accent-orange-600" checked={!!i.urgent} onChange={(e) => update(i.key, { urgent: e.target.checked })} />
+                              <Flame className="w-3 h-3" /> Urgent
+                            </label>
+                          )}
+                        </>
                       )}
                       {i.renvoi && (
                         <span
@@ -1416,7 +1444,7 @@ export default function DistributionPage() {
             <input
               value={rq}
               onChange={(e) => setRq(e.target.value)}
-              placeholder="Rechercher par FGP, compte client ou nom du client…"
+              placeholder="Rechercher par FGP, compte client, nom du client ou n° d’OT…"
               aria-label="Rechercher une fiche"
               className="w-full pl-9 pr-9 py-2.5 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:border-blue-500"
             />
@@ -1435,7 +1463,14 @@ export default function DistributionPage() {
           {resultats && resultats.length > 0 && (
             <div className="rounded-lg border border-slate-200 divide-y divide-slate-100 max-h-96 overflow-y-auto">
               {resultats.map((o) => (
-                <div key={o.id} className="px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                <div key={o.id}>
+                <button
+                  type="button"
+                  onClick={() => setResOuvert((x) => (x === o.id ? null : o.id))}
+                  aria-expanded={resOuvert === o.id}
+                  className={`w-full text-left px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm hover:bg-slate-50 ${resOuvert === o.id ? 'bg-blue-50/60' : ''}`}
+                >
+                  <ChevronDown className={`w-4 h-4 text-slate-400 shrink-0 transition ${resOuvert === o.id ? 'rotate-180' : ''}`} />
                   <span className="font-mono font-black text-slate-900">{ligneLabel(o)}</span>
                   <span className="font-mono text-xs text-slate-500">{o.clientCode || '—'}</span>
                   <span className="text-slate-700 truncate max-w-[14rem]">{o.clientNom || '—'}</span>
@@ -1447,11 +1482,42 @@ export default function DistributionPage() {
                     <span className="text-slate-400">Motif : </span>
                     {o.motif || <span className="text-slate-300">—</span>}
                   </span>
-                  {o.dateProgramme !== histDate && (
-                    <button type="button" onClick={() => setHistDate(o.dateProgramme)} className="text-[11px] font-semibold text-blue-700 hover:underline">
-                      Voir le jour
-                    </button>
-                  )}
+                </button>
+                {/* infos de l'OT : n° d'OT, type, contact, DIS, ONT, adresse, commentaire pour le chef */}
+                {resOuvert === o.id && (
+                  <div className="px-3 pb-3 pt-1 bg-blue-50/30 space-y-1.5">
+                    <RowCells o={o} isUrgent={o.isUrgent} />
+                    <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1">
+                      <Info label="N° OT">
+                        <span className="font-mono">{o.numeroOt || '—'}</span>
+                      </Info>
+                      <Info label="OT reçu le">{o.dateRecu ? jourCourt(o.dateRecu) : '—'}</Info>
+                      <Info label="Traité le">{o.traiteLe ? new Date(o.traiteLe).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}</Info>
+                    </dl>
+                    {o.adresse && (
+                      <p className="text-xs text-slate-700">
+                        <span className="text-slate-400">Adresse : </span>
+                        {o.adresse}
+                      </p>
+                    )}
+                    {o.defaut && (
+                      <p className="text-xs text-slate-700">
+                        <span className="text-slate-400">Défaut : </span>
+                        {o.defaut}
+                      </p>
+                    )}
+                    {notes.get(o.id) && (
+                      <p className="text-xs text-indigo-800">
+                        <b>Pour le chef :</b> {notes.get(o.id)}
+                      </p>
+                    )}
+                    {o.dateProgramme !== histDate && (
+                      <button type="button" onClick={() => setHistDate(o.dateProgramme)} className="text-[11px] font-semibold text-blue-700 hover:underline">
+                        Voir le jour
+                      </button>
+                    )}
+                  </div>
+                )}
                 </div>
               ))}
             </div>

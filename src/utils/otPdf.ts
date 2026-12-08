@@ -88,7 +88,8 @@ export function itemsToLines(items: TextItemLike[]): string[] {
 
 // ─── 2. Lignes → fiches OT ─────────────────────────────────────────────────
 const RE_NO = /No\s+(\d{2}\/\d{2}\s+\d{5,9})/;
-const RE_PHONE = /(?<!\d)(?:(?:\+|00)?222[\s.-]?)?[234]\d{7}(?!\d)/g;
+// 8 chiffres collés (42596334) ou écrits avec des espaces, points ou tirets (42 59 63 34, 4259 6334)
+const RE_PHONE = /(?<!\d)(?:(?:\+|00)?222[\s.-]?)?(?:[234]\d{7}|[234]\d(?:[ .-]\d{2}){3}|[234]\d{3}[ .-]\d{4})(?!\d)(?![.-]\d)/g;
 const RE_ZONE = /\b([A-Z]{2}\d[A-Z]\d{2})/i;
 const RE_DIS = /DIS\s+([A-Z]{2}\d[A-Z]\d{2})(\d+\/\d+)-(\d+)/gi;
 const RE_ONT = /ONT\s+([0-9A-F]{12,16})\b/gi;

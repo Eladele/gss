@@ -564,6 +564,22 @@ async function notifierChefsEquipe(
   if (error) console.warn('Impossible d’envoyer la notification à l’équipe :', error.message);
 }
 
+/**
+ * OT cochés « Urgent » à l'import : une fois distribués (ou renvoyés), leurs fiches passent en cas
+ * urgent et le chef de l'équipe reçoit l'alerte. Renvoie le nombre de fiches passées en urgent.
+ */
+export async function marquerUrgentsParOt(numeros: string[], ids: string[] = []): Promise<number> {
+  const tous = new Set(ids);
+  const liste = [...new Set(numeros.filter(Boolean))];
+  for (let i = 0; i < liste.length; i += 200) {
+    const { data, error } = await supabase.from(TABLE).select('id').in('numero_ot', liste.slice(i, i + 200));
+    if (error) throw dbError(error, 'Passage en urgent impossible');
+    (data ?? []).forEach((r) => tous.add(r.id as string));
+  }
+  for (const id of tous) await marquerUrgent(id, true);
+  return tous.size;
+}
+
 /** Active ou désactive le marquage urgent d'une fiche */
 export async function marquerUrgent(id: string, isUrgent = true): Promise<void> {
   const now = new Date().toISOString();
@@ -977,13 +993,13 @@ export async function rechercherProgramme(recherche: string): Promise<ProgrammeO
   // virgules / parenthèses : réservées par la syntaxe « or » de PostgREST
   const term = recherche.replace(/[,()*%\\]/g, ' ').trim();
   if (term.length < 2) return [];
-  const { data, error } = await supabase
-    .from(VUE)
-    .select('*')
-    .not('numero_ot', 'is', null)
-    .or(`fgp.ilike.%${term}%,client_code.ilike.%${term}%,client_nom.ilike.%${term}%,numero_ot.ilike.%${term}%`)
-    .order('date_programme', { ascending: false })
-    .limit(30);
+  // chaque mot doit se trouver dans le FGP, le compte client, le nom ou le n° d'OT, dans n'importe
+  // quel ordre (« lemine mohamed ») ; « FGP 093518 » : le libellé FGP / TPH est ignoré
+  const mots = term.split(/\s+/).filter((m) => m && !/^(FGP|TPH)$/i.test(m));
+  if (!mots.length) return [];
+  let q = supabase.from(VUE).select('*').not('numero_ot', 'is', null);
+  for (const m of mots) q = q.or(`fgp.ilike.%${m}%,client_code.ilike.%${m}%,client_nom.ilike.%${m}%,numero_ot.ilike.%${m}%`);
+  const { data, error } = await q.order('date_programme', { ascending: false }).limit(30);
   if (error) throw dbError(error, 'Recherche impossible');
   return (data ?? []).map(mapOt);
 }

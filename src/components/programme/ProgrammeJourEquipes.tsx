@@ -386,7 +386,12 @@ export function ProgrammeJourEquipes({
                           {/* FGP, compte client et nom du client : chacun se copie à part */}
                           <span className="flex flex-col items-start leading-tight min-w-0">
                             <span className="flex items-center gap-1.5 max-w-full">
-                              <CopyText value={ligneLabel(o)} />
+                              {o.fgp ? (
+                                // le préfixe (FGP / TPH) est affiché mais seul le numéro est copié
+                                <CopyText value={o.fgp} prefix={`${o.typeLigne || 'FGP'} `} />
+                              ) : (
+                                <span>{ligneLabel(o)}</span>
+                              )}
                               {o.isUrgent && <span className="text-[10px] font-sans font-bold text-orange-700">URGENT</span>}
                             </span>
                             {o.clientCode ? (
