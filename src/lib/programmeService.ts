@@ -478,6 +478,12 @@ export async function cloturer(id: string, c: Cloture, par: Par): Promise<void> 
   if (error) throw dbError(error, 'Mise à jour impossible');
 }
 
+/** Décharge d'une fiche faite, cochée ou décochée après coup (surveillance des équipes) */
+export async function marquerDecharge(id: string, decharge: boolean): Promise<void> {
+  const { error } = await supabase.from(TABLE).update({ decharge, updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'ok');
+  if (error) throw dbError(error, 'Mise à jour de la décharge impossible');
+}
+
 /** Réaffecte des fiches à une autre équipe : sans pénalité, la nouvelle équipe repart avec sa
  *  propre échéance (après l'échéance, l'ancienne équipe a déjà perdu son point à 22 h).
  *  `penaliser` reste possible pour un cas exceptionnel. Renvoie le nombre de pénalités. */

@@ -5,15 +5,18 @@ import { delaiOT, estPourPlusTard, fmtPtsSigne, jourCourt, jourOuvreSuivant, jou
 import { hubDe, hubLabel, ligneLabel, type MotifFauxOk } from '@/utils/programme';
 import { isoJour } from '@/utils/surveillance';
 import { FauxOkButton } from '@/components/programme/FauxOk';
+import { DechargeToggle } from '@/components/programme/DechargeToggle';
+import { CopyText } from '@/components/programme/OtCard';
 import { ProgrammeOT, SituationType } from '@/types';
 
 /** Type d'OT (DRG, CPL, CLS, TRL, RLR, CST, ANS) ; à défaut, d'après la nature */
 const typeDe = (o: ProgrammeOT) => (o.typeOt || (o.nature === 'derangement' ? 'DRG' : 'INST')).toUpperCase();
 
-type Filtre = 'tout' | 'fait' | 'non_fait' | 'a_faire' | 'reportee' | 'demain';
+type Filtre = 'tout' | 'fait' | 'sans_decharge' | 'non_fait' | 'a_faire' | 'reportee' | 'demain';
 const FILTRES: { id: Filtre; label: string }[] = [
   { id: 'tout', label: 'Toutes' },
   { id: 'fait', label: 'Faites' },
+  { id: 'sans_decharge', label: 'Sans décharge' },
   { id: 'non_fait', label: 'Non faites' },
   { id: 'a_faire', label: 'En cours' },
   { id: 'reportee', label: 'Reportées' },
@@ -98,6 +101,7 @@ export function ProgrammeJourEquipes({
   equipeNames,
   onReaffecter,
   onRenvoyer,
+  onDecharge,
 }: {
   ots: ProgrammeOT[];
   jour: string;
@@ -108,6 +112,8 @@ export function ProgrammeJourEquipes({
   equipeNames: string[];
   onReaffecter: (ids: string[], equipe: string) => Promise<void>;
   onRenvoyer: (ids: string[], equipe: string, date: string) => Promise<void>;
+  /** décharge d'une fiche faite (sans : affichage seul) */
+  onDecharge?: (o: ProgrammeOT, decharge: boolean) => Promise<void>;
 }) {
   const [filtre, setFiltre] = useState<Filtre>('tout');
   const [q, setQ] = useState('');
@@ -134,7 +140,7 @@ export function ProgrammeJourEquipes({
     }
     return [...m.entries()]
       .map(([equipe, toutes]) => {
-        const nb = { fait: 0, non_fait: 0, a_faire: 0, retard: 0, demain: 0, reportee: 0 };
+        const nb = { fait: 0, non_fait: 0, a_faire: 0, retard: 0, demain: 0, reportee: 0, sansDecharge: 0 };
         let points = 0;
         const zones = new Map<string, { fait: number; non_fait: number; a_faire: number }>();
         for (const l of toutes) {
@@ -143,6 +149,7 @@ export function ProgrammeJourEquipes({
             continue;
           }
           nb[l.o.statut]++;
+          if (l.o.statut === 'fait' && !l.o.decharge) nb.sansDecharge++;
           if (l.reportee) nb.reportee++;
           else if (l.o.statut === 'a_faire' && l.d.etat === 'retard') nb.retard++;
           if (l.o.statut !== 'a_faire') points += l.d.points;
@@ -154,9 +161,15 @@ export function ProgrammeJourEquipes({
           .filter(
             (l) =>
               filtre === 'tout' ||
-              (filtre === 'demain' ? l.demain : filtre === 'reportee' ? l.reportee : !l.demain && l.o.statut === filtre),
+              (filtre === 'demain'
+                ? l.demain
+                : filtre === 'reportee'
+                  ? l.reportee
+                  : filtre === 'sans_decharge'
+                    ? l.o.statut === 'fait' && !l.o.decharge
+                    : !l.demain && l.o.statut === filtre),
           )
-          .filter((l) => !recherche || [typeDe(l.o), l.o.fgp, l.o.motif, l.o.clientNom, l.o.clientCode, l.o.numeroOt].join(' ').toLowerCase().includes(recherche))
+          .filter((l) => !recherche || [typeDe(l.o), l.o.fgp, l.o.motif, l.o.clientNom, l.o.clientCode, l.o.numeroOt, ...l.o.ontSerials, l.o.nouvelOnt].join(' ').toLowerCase().includes(recherche))
           .sort(
             (a, b) =>
               zoneDe(a.o).localeCompare(zoneDe(b.o)) ||
@@ -233,7 +246,7 @@ export function ProgrammeJourEquipes({
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="FGP, compte client, motif…"
+            placeholder="FGP, compte client, n° de série, motif…"
             aria-label="Rechercher une fiche"
             className="w-full pl-8 pr-2 py-1.5 text-sm rounded-lg border border-slate-200"
           />
@@ -319,6 +332,7 @@ export function ProgrammeJourEquipes({
                 <span className="font-bold text-slate-900">{g.equipe}</span>
                 <span className="text-xs text-slate-500 flex flex-wrap gap-x-2">
                   <span className="text-emerald-700 font-semibold">{g.nb.fait} faite{g.nb.fait > 1 ? 's' : ''}</span>
+                  {g.nb.sansDecharge > 0 && <span className="text-amber-700 font-semibold">{g.nb.sansDecharge} sans décharge</span>}
                   <span className="text-red-700 font-semibold">{g.nb.non_fait} non faite{g.nb.non_fait > 1 ? 's' : ''}</span>
                   {enCours && (
                     <span className="text-sky-700 font-semibold">
@@ -355,7 +369,7 @@ export function ProgrammeJourEquipes({
                         <li className="px-3 sm:px-4 py-1 pl-8 sm:pl-10 bg-sky-50/60 text-[11px] font-black tracking-wide text-sky-800">{hubLabel(hub)}</li>
                       )}
                       <li
-                        className={`px-3 sm:px-4 py-2 grid grid-cols-[auto_minmax(9.5rem,auto)_auto_1fr] sm:grid-cols-[auto_12.5rem_11rem_1fr_auto] items-center gap-x-3 gap-y-1 ${
+                        className={`px-3 sm:px-4 py-2 grid grid-cols-[auto_minmax(0,1fr)_auto] sm:grid-cols-[auto_17rem_11rem_1fr_auto] items-center gap-x-3 gap-y-1 ${
                           l.reportee || (o.statut === 'a_faire' && !l.demain && l.d.etat === 'retard') ? 'bg-red-50/40' : ''
                         } ${sel.has(o.id) ? '!bg-blue-50' : ''}`}
                       >
@@ -364,29 +378,39 @@ export function ProgrammeJourEquipes({
                         ) : (
                           <span className="w-[13px]" />
                         )}
-                        <span className="font-mono font-bold text-slate-900 text-sm whitespace-nowrap flex items-center gap-2">
+                        <span className="font-mono font-bold text-slate-900 text-sm flex items-center gap-2 min-w-0">
                           {/* type d'OT devant le FGP : DRG, CPL, CST, ANS… */}
-                          <span className="inline-flex w-11 justify-center font-sans">
+                          <span className="inline-flex w-11 shrink-0 justify-center font-sans">
                             <TypeBadge type={typeDe(o) as SituationType} />
                           </span>
-                          <span className="flex flex-col leading-tight">
-                            {ligneLabel(o)}
-                            {/* compte client sous le FGP */}
-                            <span className="text-[11px] font-semibold text-slate-500" title="Compte client">
-                              {o.clientCode || '—'}
+                          {/* FGP, compte client et nom du client : chacun se copie à part */}
+                          <span className="flex flex-col items-start leading-tight min-w-0">
+                            <span className="flex items-center gap-1.5 max-w-full">
+                              <CopyText value={ligneLabel(o)} />
+                              {o.isUrgent && <span className="text-[10px] font-sans font-bold text-orange-700">URGENT</span>}
                             </span>
+                            {o.clientCode ? (
+                              <CopyText value={o.clientCode} className="text-[11px] font-semibold text-slate-500" />
+                            ) : (
+                              <span className="text-[11px] font-semibold text-slate-400">—</span>
+                            )}
+                            {o.clientNom && <CopyText value={o.clientNom} className="text-xs font-sans font-semibold text-slate-700" />}
+                            {/* numéro de série de l'ONT (et le nouvel ONT posé lors d'un CST) */}
+                            {[...new Set([...o.ontSerials, o.nouvelOnt].map((x) => (x ?? '').trim()).filter(Boolean))].map((sn) => (
+                              <CopyText key={sn} value={sn} prefix="SN " className="text-[11px] font-semibold text-indigo-700" />
+                            ))}
                           </span>
-                          {o.isUrgent && <span className="ml-1.5 text-[10px] font-sans font-bold text-orange-700">URGENT</span>}
                         </span>
                         <span>
                           <Statut l={l} />
                         </span>
-                        <span className="col-span-4 sm:col-span-1 text-xs sm:text-sm text-slate-700 min-w-0 truncate pl-6 sm:pl-0" title={o.motif}>
-                          {o.statut === 'a_faire' ? <span className="text-slate-400">—</span> : o.motif || <span className="text-slate-300">—</span>}
+                        <span className="col-span-3 sm:col-span-1 text-xs sm:text-sm text-slate-700 min-w-0 pl-6 sm:pl-0" title={o.motif}>
+                          {o.statut !== 'a_faire' && o.motif ? <CopyText value={o.motif} /> : <span className="text-slate-300">—</span>}
                         </span>
-                        {peutSignaler && o.statut === 'fait' && !o.id.startsWith('h:') && (
-                          <span className="col-span-4 sm:col-span-1 justify-self-end">
-                            <FauxOkButton compact onConfirm={(m, n) => onFauxOk(o, m, n)} />
+                        {o.statut === 'fait' && !o.id.startsWith('h:') && (
+                          <span className="col-span-3 sm:col-span-1 justify-self-end flex items-center gap-2 pl-6 sm:pl-0">
+                            <DechargeToggle on={!!o.decharge} onChange={onDecharge && ((v) => onDecharge(o, v))} />
+                            {peutSignaler && <FauxOkButton compact onConfirm={(m, n) => onFauxOk(o, m, n)} />}
                           </span>
                         )}
                       </li>

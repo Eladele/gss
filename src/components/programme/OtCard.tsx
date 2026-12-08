@@ -277,8 +277,8 @@ export function OtCard({
   );
 }
 
-/** Texte copiable d'un appui (FGP, nom du client) */
-function CopyText({ value, className = '', prefix = '' }: { value: string; className?: string; prefix?: string }) {
+/** Texte copiable d'un appui (FGP, nom du client, motif) */
+export function CopyText({ value, className = '', prefix = '' }: { value: string; className?: string; prefix?: string }) {
   const { done, copy } = useCopy(value);
   return (
     <button type="button" onClick={copy} title="Copier" className={`group inline-flex items-center gap-1.5 text-left max-w-full ${className}`}>

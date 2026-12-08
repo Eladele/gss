@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CalendarDays, ChevronLeft, ChevronRight, Download, Eye, FileText, X } from 'lucide-react';
+import { AlertTriangle, CalendarDays, ChevronLeft, ChevronRight, Download, Eye, FileText, FileX2, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePerimetre } from '@/hooks/usePerimetre';
 import { Button, Card, useToast } from '@/components/ui';
@@ -17,10 +17,12 @@ import {
   fetchPhotosProgramme,
   reassign,
   redistribuer,
+  marquerDecharge,
   type ClotureArchivee,
 } from '@/lib/programmeService';
 import { ProgrammeJourEquipes } from '@/components/programme/ProgrammeJourEquipes';
 import { ReclamationsPanel } from '@/components/programme/Reclamation';
+import { DechargeToggle } from '@/components/programme/DechargeToggle';
 import { ETAT_DELAI, POINTS, delaiOT, doublonsCable, estPourPlusTard, fmtPts, fmtPtsSigne, jourCourt, jourOuvreSuivant } from '@/utils/points';
 import { MOTIF_PENALITE, NATURE_CLASS, NATURE_LABEL, libelleFauxOk, ligneLabel, peutSignalerFauxOk, type MotifFauxOk } from '@/utils/programme';
 import {
@@ -28,6 +30,7 @@ import {
   bilans,
   clePeriode,
   decaler,
+  faitsSansDecharge,
   isoJour,
   libellePeriode,
   periode,
@@ -165,6 +168,17 @@ export default function SurveillancePage() {
       showToast(errMsg(e), 'error');
     }
   };
+  /** Décharge d'une fiche faite cochée / décochée : mise à jour sur place, sans tout recharger */
+  const decharge = async (o: ProgrammeOT, v: boolean) => {
+    try {
+      await marquerDecharge(o.id, v);
+      setOts((l) => l.map((x) => (x.id === o.id ? { ...x, decharge: v } : x)));
+      showToast(`${ligneLabel(o)} : ${v ? 'décharge reçue' : 'sans décharge'}`, 'success');
+    } catch (e) {
+      showToast(errMsg(e), 'error');
+      throw e;
+    }
+  };
   /** Fiches en cours (ou reportées après 22 h) confiées à une autre équipe */
   const reaffecter = async (ids: string[], equipe: string) => {
     try {
@@ -286,7 +300,26 @@ export default function SurveillancePage() {
    * PDF du soir : en-tête GSS (comme le tableau de bord), chiffres clés, classement des équipes
    * (sans le détail des fiches) et, en bas, les règles des points.
    */
+  const filtresTexte = [fVille && `Ville : ${fVille}`, fEquipe && `Équipe : ${fEquipe}`, fZone && `Zone : ${fZone}`, fType && `Type : ${TYPE_LABEL[fType] ?? fType}`]
+    .filter(Boolean)
+    .join(' - ');
+
+  /** PDF des fiches faites sans décharge de la période (nom du client, FGP, compte client, motif) */
+  const exporterSansDecharge = async () => {
+    try {
+      const { exporterFaitsSansDecharge } = await import('@/utils/dechargePdf');
+      await exporterFaitsSansDecharge(faitsSansDecharge(ots, debut, fin), {
+        titre: `OT faits sans décharge - ${libellePeriode(debut, g, true)}`,
+        lignes: [...(filtresTexte ? [filtresTexte] : []), 'Fiches « Fait » de la période dont la décharge n’est pas cochée.', `Édité le ${new Date().toLocaleString('fr-FR')} par ${user.name}`],
+        fichier: `sans_decharge_${g}_${debut}`,
+      });
+    } catch (e) {
+      showToast(errMsg(e), 'error');
+    }
+  };
+
   const exporterPdf = async () => {
+    const filtres = filtresTexte;
     const ots0 = ots;
     const enCours0 = enCours;
     try {
@@ -326,9 +359,9 @@ export default function SurveillancePage() {
         const b = parEquipe.get(eq)?.get(cle);
         return b ? b.points : base;
       };
+      const VIOLET: [number, number, number] = [109, 40, 217];
       const taux = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)} %` : '-');
       const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-      const filtres = [fVille && `Ville : ${fVille}`, fEquipe && `Équipe : ${fEquipe}`, fZone && `Zone : ${fZone}`, fType && `Type : ${TYPE_LABEL[fType] ?? fType}`].filter(Boolean).join(' - ');
       let y = entete(doc, `Surveillance des équipes - ${libellePeriode(debut, g, true)}`, [
         ...(filtres ? [filtres] : []),
         'Une fiche compte le jour de sa clôture. Points = points des fiches + pénalités.',
@@ -342,6 +375,7 @@ export default function SurveillancePage() {
           installationsFaites: a.installationsFaites + s.installationsFaites,
           derangements: a.derangements + s.derangements,
           derangementsFaits: a.derangementsFaits + s.derangementsFaits,
+          decharges: a.decharges + s.installationsDechargees + s.derangementsDecharges,
           faites: a.faites + s.faites,
           nonFaites: a.nonFaites + s.nonFaites,
           dansDelai: a.dansDelai + s.dansDelai,
@@ -349,7 +383,7 @@ export default function SurveillancePage() {
           enCours: a.enCours + s.enCours,
           points: a.points + pts(s.equipe, s.points),
         }),
-        { installations: 0, installationsFaites: 0, derangements: 0, derangementsFaits: 0, faites: 0, nonFaites: 0, dansDelai: 0, horsDelai: 0, enCours: 0, points: 0 },
+        { installations: 0, installationsFaites: 0, derangements: 0, derangementsFaits: 0, decharges: 0, faites: 0, nonFaites: 0, dansDelai: 0, horsDelai: 0, enCours: 0, points: 0 },
       );
       const cloturees = tot.faites + tot.nonFaites;
 
@@ -358,6 +392,7 @@ export default function SurveillancePage() {
       const cases: [string, string, [number, number, number]][] = [
         ['Fiches traitées', String(cloturees), [15, 23, 42]],
         ['Faites', `${tot.faites} (${taux(tot.faites, cloturees)})`, VERT],
+        ['Décharges', `${tot.decharges} (${taux(tot.decharges, tot.faites)})`, VIOLET],
         ['Non faites', `${tot.nonFaites} (${taux(tot.nonFaites, cloturees)})`, ROUGE],
         ['Dans le délai', `${tot.dansDelai} (${taux(tot.dansDelai, tot.faites)})`, VERT],
         ['Hors délai', String(tot.horsDelai), ROUGE],
@@ -383,39 +418,50 @@ export default function SurveillancePage() {
       doc.setTextColor(15, 23, 42);
       y += 25;
 
+
       // 2. Installations et dérangements séparés : faites, non faites, délai, en cours
       const statsIns = statsEquipes(ots.filter((o) => o.nature !== 'derangement'), debut, fin, enCours);
       const statsDrg = statsEquipes(ots.filter((o) => o.nature === 'derangement'), debut, fin, enCours);
-      const vide = { faites: 0, nonFaites: 0, dansDelai: 0, horsDelai: 0, enCours: 0 };
+      const vide = { faites: 0, decharges: 0, nonFaites: 0, dansDelai: 0, horsDelai: 0, enCours: 0 };
       const cumul = (l: typeof stats) =>
         l.reduce(
-          (a, s) => ({ faites: a.faites + s.faites, nonFaites: a.nonFaites + s.nonFaites, dansDelai: a.dansDelai + s.dansDelai, horsDelai: a.horsDelai + s.horsDelai, enCours: a.enCours + s.enCours }),
+          (a, s) => ({
+            faites: a.faites + s.faites,
+            decharges: a.decharges + s.installationsDechargees + s.derangementsDecharges,
+            nonFaites: a.nonFaites + s.nonFaites,
+            dansDelai: a.dansDelai + s.dansDelai,
+            horsDelai: a.horsDelai + s.horsDelai,
+            enCours: a.enCours + s.enCours,
+          }),
           vide,
         );
       const totIns = cumul(statsIns);
       const totDrg = cumul(statsDrg);
-      const cinq = (c: typeof vide) => [c.faites, c.nonFaites, `${c.dansDelai} (${taux(c.dansDelai, c.faites)})`, c.horsDelai, c.enCours];
-      // couleurs des colonnes de nature : faites / dans le délai en vert, non faites / hors délai en rouge, en cours en bleu
+      // faites, décharges (sur les faites), non faites, dans le délai, hors délai, en cours
+      const NB_COLS = 6;
+      const six = (c: typeof vide) => [c.faites, c.faites ? `${c.decharges} / ${c.faites}` : 0, c.nonFaites, `${c.dansDelai} (${taux(c.dansDelai, c.faites)})`, c.horsDelai, c.enCours];
+      // couleurs des colonnes de nature : faites / dans le délai en vert, décharges en violet,
+      // non faites / hors délai en rouge, en cours en bleu
       const couleurNature = (debutCol: number) => (d: { section: string; column: { index: number }; cell: { raw?: unknown; styles: { textColor: unknown; fontStyle?: unknown } } }) => {
         if (d.section !== 'body' || d.column.index < debutCol) return;
-        const k = (d.column.index - debutCol) % 5;
+        const k = (d.column.index - debutCol) % NB_COLS;
         const v = String(d.cell.raw ?? '');
         if (v === '0' || v.startsWith('0 ')) d.cell.styles.textColor = [170, 178, 189];
-        else d.cell.styles.textColor = k === 0 || k === 2 ? VERT : k === 4 ? [21, 101, 192] : ROUGE;
+        else d.cell.styles.textColor = k === 0 || k === 3 ? VERT : k === 1 ? VIOLET : k === 5 ? [21, 101, 192] : ROUGE;
       };
       y = sousTitre(doc, y, 'Installations et dérangements');
       autoTable(doc, {
         ...STYLE,
         startY: y,
-        head: [['Nature', 'Faites', 'Non faites', 'Dans le délai', 'Hors délai', 'En cours', 'Taux de réalisation'].map(t)],
+        head: [['Nature', 'Faites', 'Décharges', 'Non faites', 'Dans le délai', 'Hors délai', 'En cours', 'Taux de réalisation'].map(t)],
         body: [
-          ['Installations', ...cinq(totIns), taux(totIns.faites, totIns.faites + totIns.nonFaites)],
-          ['Dérangements', ...cinq(totDrg), taux(totDrg.faites, totDrg.faites + totDrg.nonFaites)],
+          ['Installations', ...six(totIns), taux(totIns.faites, totIns.faites + totIns.nonFaites)],
+          ['Dérangements', ...six(totDrg), taux(totDrg.faites, totDrg.faites + totDrg.nonFaites)],
         ].map((r) => r.map(t)),
-        foot: [['Total', ...cinq(cumul([...statsIns, ...statsDrg])), taux(tot.faites, cloturees)].map(t)],
-        columnStyles: { 0: { halign: 'left', fontStyle: 'bold', cellWidth: 60 }, 6: { fontStyle: 'bold' } },
+        foot: [['Total', ...six(cumul([...statsIns, ...statsDrg])), taux(tot.faites, cloturees)].map(t)],
+        columnStyles: { 0: { halign: 'left', fontStyle: 'bold', cellWidth: 60 }, 7: { fontStyle: 'bold' } },
         didParseCell: (d) => {
-          if (d.column.index <= 5) couleurNature(1)(d);
+          if (d.column.index <= NB_COLS) couleurNature(1)(d);
         },
       });
       y = finY(doc) + 9;
@@ -425,7 +471,7 @@ export default function SurveillancePage() {
       const ins = parNom(statsIns);
       const drg = parNom(statsDrg);
       const classees = [...stats].sort((a, b) => pts(b.equipe, b.points) - pts(a.equipe, a.points) || b.faites - a.faites || a.equipe.localeCompare(b.equipe));
-      const cols = ['Faites', 'Non faites', 'Dans le délai', 'Hors délai', 'En cours'];
+      const cols = ['Faites', 'Décharges', 'Non faites', 'Dans le délai', 'Hors délai', 'En cours'];
       y = sousTitre(doc, y, 'Classement des équipes');
       autoTable(doc, {
         ...STYLE,
@@ -436,15 +482,15 @@ export default function SurveillancePage() {
         head: [
           [
             ...['Rang', 'Équipe', "Chef d'équipe", 'Points'].map((x) => ({ content: t(x), rowSpan: 2 })),
-            { content: 'Installations', colSpan: 5 },
-            { content: t('Dérangements'), colSpan: 5 },
+            { content: 'Installations', colSpan: NB_COLS },
+            { content: t('Dérangements'), colSpan: NB_COLS },
           ],
           [...cols, ...cols].map(t),
         ],
         body: classees.map((s, i) =>
-          [i + 1, s.equipe, chefDe(s.equipe), fmtPts(pts(s.equipe, s.points)), ...cinq(ins.get(s.equipe) ?? vide), ...cinq(drg.get(s.equipe) ?? vide)].map(t),
+          [i + 1, s.equipe, chefDe(s.equipe), fmtPts(pts(s.equipe, s.points)), ...six(cumul(ins.has(s.equipe) ? [ins.get(s.equipe)!] : [])), ...six(cumul(drg.has(s.equipe) ? [drg.get(s.equipe)!] : []))].map(t),
         ),
-        foot: [['', 'Total', '', fmtPts(tot.points), ...cinq(totIns), ...cinq(totDrg)].map(t)],
+        foot: [['', 'Total', '', fmtPts(tot.points), ...six(totIns), ...six(totDrg)].map(t)],
         columnStyles: { 0: { halign: 'center', fontStyle: 'bold', cellWidth: 11 }, 1: { halign: 'left', fontStyle: 'bold' }, 2: { halign: 'left' }, 3: { fontStyle: 'bold' } },
         didParseCell: (d) => {
           if (d.section === 'body' && d.column.index === 3) d.cell.styles.textColor = String(d.cell.raw ?? '').startsWith('-') ? ROUGE : VERT;
@@ -512,16 +558,16 @@ export default function SurveillancePage() {
           pageBreak: 'auto',
           styles: { ...STYLE.styles, fontSize: 8, cellPadding: 1.3 },
           headStyles: { ...STYLE.headStyles, fontSize: 8 },
-          head: [['N°', 'FGP', 'N° OT', 'Type', 'Zone', 'Motif', 'Délai', 'Points'].map(t)],
+          head: [['N°', 'FGP', 'N° OT', 'Type', 'Zone', 'Motif', 'Délai', 'Décharge', 'Points'].map(t)],
           body: [
             ...fiches.map(({ o, d }, i) =>
-              [i + 1, ligneLabel(o), o.numeroOt || '-', typeFiche(o), o.zone || '-', o.statut === 'a_faire' ? '-' : o.motif || '-', etatFiche(o, d), o.statut === 'a_faire' ? '-' : fmtPtsSigne(d.points)].map(t),
+              [i + 1, ligneLabel(o), o.numeroOt || '-', typeFiche(o), o.zone || '-', o.statut === 'a_faire' ? '-' : o.motif || '-', etatFiche(o, d), o.statut !== 'fait' ? '-' : o.decharge ? 'Oui' : 'Non', o.statut === 'a_faire' ? '-' : fmtPtsSigne(d.points)].map(t),
             ),
             ...pens.map((x) =>
-              ['', ligneLabel(x), x.numeroOt || '-', x.nature === 'derangement' ? 'DRG' : 'INS', '-', `Pénalité : ${MOTIF_PENALITE[x.motif]}${x.note ? ` (${x.note})` : ''}`, jourCourt(x.jour), fmtPtsSigne(x.points)].map(t),
+              ['', ligneLabel(x), x.numeroOt || '-', x.nature === 'derangement' ? 'DRG' : 'INS', '-', `Pénalité : ${MOTIF_PENALITE[x.motif]}${x.note ? ` (${x.note})` : ''}`, jourCourt(x.jour), '-', fmtPtsSigne(x.points)].map(t),
             ),
           ],
-          foot: [['', '', '', '', '', '', 'Total', fmtPts(ptsFiches + ptsPen)].map(t)],
+          foot: [['', '', '', '', '', '', '', 'Total', fmtPts(ptsFiches + ptsPen)].map(t)],
           columnStyles: {
             0: { halign: 'center', cellWidth: 9, fontStyle: 'normal' },
             1: { halign: 'left', fontStyle: 'bold', cellWidth: 38 },
@@ -530,18 +576,20 @@ export default function SurveillancePage() {
             4: { cellWidth: 28 },
             5: { halign: 'left' },
             6: { cellWidth: 34 },
-            7: { cellWidth: 18, fontStyle: 'bold' },
+            7: { cellWidth: 18 },
+            8: { cellWidth: 18, fontStyle: 'bold' },
           },
           didParseCell: (d) => {
             if (d.section !== 'body') return;
             const v = String(d.cell.raw ?? '');
             if (d.row.index >= fiches.length) {
               d.cell.styles.fillColor = [254, 242, 242];
-              if (d.column.index === 5 || d.column.index === 7) d.cell.styles.textColor = ROUGE;
+              if (d.column.index === 5 || d.column.index === 8) d.cell.styles.textColor = ROUGE;
               return;
             }
             if (d.column.index === 6) d.cell.styles.textColor = v === 'Dans le délai' ? VERT : v.startsWith('En cours') ? [21, 101, 192] : ROUGE;
-            if (d.column.index === 7) d.cell.styles.textColor = v.startsWith('+') ? VERT : v.startsWith('-') && v !== '-' ? ROUGE : [90, 100, 115];
+            if (d.column.index === 7) d.cell.styles.textColor = v === 'Oui' ? VIOLET : v === 'Non' ? ROUGE : [90, 100, 115];
+            if (d.column.index === 8) d.cell.styles.textColor = v.startsWith('+') ? VERT : v.startsWith('-') && v !== '-' ? ROUGE : [90, 100, 115];
           },
         });
         y = finY(doc) + 8;
@@ -649,6 +697,9 @@ export default function SurveillancePage() {
             <Button variant="outline" size="sm" icon={<FileText className="w-3.5 h-3.5" />} onClick={exporterPdf} disabled={!loaded}>
               PDF
             </Button>
+            <Button variant="outline" size="sm" icon={<FileX2 className="w-3.5 h-3.5" />} onClick={exporterSansDecharge} disabled={!loaded}>
+              PDF sans décharge
+            </Button>
             <Button variant="outline" size="sm" icon={<Download className="w-3.5 h-3.5" />} onClick={exporter} disabled={!loaded}>
               Excel
             </Button>
@@ -732,6 +783,7 @@ export default function SurveillancePage() {
           equipeNames={equipes.map((e) => e.name)}
           onReaffecter={reaffecter}
           onRenvoyer={renvoyer}
+          onDecharge={peutSignaler ? decharge : undefined}
         />
       ) : lignes.length === 0 ? (
         <p className="py-10 text-center text-sm text-slate-400">Aucune activité pour cette période.</p>
@@ -893,6 +945,11 @@ export default function SurveillancePage() {
                         : `${o.statut === 'fait' ? 'fait' : 'non fait'} le ${o.traiteLe ? new Date(o.traiteLe).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}${o.motif ? ` · ${o.motif}` : ''}`}
                     </p>
                   </div>
+                  {o.statut === 'fait' && !o.id.startsWith('h:') && (
+                    <span className="shrink-0">
+                      <DechargeToggle on={!!o.decharge} onChange={peutSignaler ? (v) => decharge(o, v) : undefined} />
+                    </span>
+                  )}
                   <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border shrink-0 ${ETAT_DELAI[d.etat].cls}`}>{ETAT_DELAI[d.etat].label}</span>
                   <span className={`w-10 text-right text-sm font-bold tabular-nums shrink-0 ${couleurPoints(d.points)}`}>{o.statut === 'a_faire' ? '' : fmtPtsSigne(d.points)}</span>
                 </div>

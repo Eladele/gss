@@ -156,6 +156,9 @@ export interface StatEquipe {
   installationsFaites: number;
   derangements: number;
   derangementsFaits: number;
+  /** fiches faites avec la décharge reçue */
+  installationsDechargees: number;
+  derangementsDecharges: number;
   faites: number;
   nonFaites: number;
   dansDelai: number;
@@ -181,7 +184,7 @@ export function statsEquipes(ots: ProgrammeOT[], debut: string, fin: string, ave
     if (!s)
       m.set(
         o.equipe,
-        (s = { equipe: o.equipe, installations: 0, installationsFaites: 0, derangements: 0, derangementsFaits: 0, faites: 0, nonFaites: 0, dansDelai: 0, horsDelai: 0, enCours: 0, points: 0 }),
+        (s = { equipe: o.equipe, installations: 0, installationsFaites: 0, derangements: 0, derangementsFaits: 0, installationsDechargees: 0, derangementsDecharges: 0, faites: 0, nonFaites: 0, dansDelai: 0, horsDelai: 0, enCours: 0, points: 0 }),
       );
     const der = o.nature === 'derangement';
     if (der) s.derangements++;
@@ -196,9 +199,30 @@ export function statsEquipes(ots: ProgrammeOT[], debut: string, fin: string, ave
       s.faites++;
       if (der) s.derangementsFaits++;
       else s.installationsFaites++;
+      if (o.decharge) {
+        if (der) s.derangementsDecharges++;
+        else s.installationsDechargees++;
+      }
       if (d.etat === 'dans') s.dansDelai++;
       else s.horsDelai++;
     } else s.nonFaites++;
   }
   return [...m.values()].sort((a, b) => b.points - a.points || a.equipe.localeCompare(b.equipe));
+}
+
+/** Fiche faite (pas une fiche « non faite » archivée) clôturée entre debut et fin */
+const faiteDansPeriode = (o: ProgrammeOT, debut: string, fin: string) => {
+  if (o.statut !== 'fait' || !o.traiteLe || o.id.startsWith('h:')) return false;
+  const j = isoJour(new Date(o.traiteLe));
+  return j >= debut && j <= fin;
+};
+
+/**
+ * Fiches faites entre debut et fin dont la décharge n'est pas reçue (case décochée ou jamais
+ * renseignée), par équipe puis date de clôture.
+ */
+export function faitsSansDecharge(ots: ProgrammeOT[], debut: string, fin: string): ProgrammeOT[] {
+  return ots
+    .filter((o) => !!o.equipe && !o.decharge && faiteDansPeriode(o, debut, fin))
+    .sort((a, b) => a.equipe.localeCompare(b.equipe) || (a.traiteLe ?? '').localeCompare(b.traiteLe ?? ''));
 }
