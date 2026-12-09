@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CalendarDays, ChevronLeft, ChevronRight, Download, Eye, FileText, FileX2, X } from 'lucide-react';
+import { AlertTriangle, CalendarDays, ChevronLeft, ChevronRight, Download, Eye, FileCheck2, FileText, FileX2, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePerimetre } from '@/hooks/usePerimetre';
 import { Button, Card, useToast } from '@/components/ui';
@@ -23,6 +23,7 @@ import {
 import { ProgrammeJourEquipes } from '@/components/programme/ProgrammeJourEquipes';
 import { ReclamationsPanel } from '@/components/programme/Reclamation';
 import { DechargeToggle } from '@/components/programme/DechargeToggle';
+import { ImportDecharges } from '@/components/programme/ImportDecharges';
 import { ETAT_DELAI, POINTS, delaiOT, doublonsCable, estPourPlusTard, fmtPts, fmtPtsSigne, jourCourt, jourOuvreSuivant } from '@/utils/points';
 import { MOTIF_PENALITE, NATURE_CLASS, NATURE_LABEL, libelleFauxOk, ligneLabel, peutSignalerFauxOk, type MotifFauxOk } from '@/utils/programme';
 import {
@@ -120,6 +121,7 @@ export default function SurveillancePage() {
   const [detail, setDetail] = useState<string | null>(null);
   const [reclamations, setReclamations] = useState<ReclamationFauxOk[]>([]);
   const [version, setVersion] = useState(0); // recharger après une action
+  const [importDecharges, setImportDecharges] = useState(false);
 
   const { debut, fin } = periode(jour, g);
   const cles = useMemo(() => periodesEvolution(jour, g), [jour, g]);
@@ -700,6 +702,11 @@ export default function SurveillancePage() {
             <Button variant="outline" size="sm" icon={<FileX2 className="w-3.5 h-3.5" />} onClick={exporterSansDecharge} disabled={!loaded}>
               PDF sans décharge
             </Button>
+            {peutSignaler && (
+              <Button variant="outline" size="sm" icon={<FileCheck2 className="w-3.5 h-3.5" />} onClick={() => setImportDecharges(true)}>
+                Importer décharges
+              </Button>
+            )}
             <Button variant="outline" size="sm" icon={<Download className="w-3.5 h-3.5" />} onClick={exporter} disabled={!loaded}>
               Excel
             </Button>
@@ -969,6 +976,16 @@ export default function SurveillancePage() {
             </div>
           </div>
         </div>
+      )}
+      {peutSignaler && (
+        <ImportDecharges
+          open={importDecharges}
+          onClose={() => setImportDecharges(false)}
+          equipes={equipes}
+          ficheOk={ficheOk}
+          user={user}
+          onDone={() => setVersion((v) => v + 1)}
+        />
       )}
     </div>
   );
