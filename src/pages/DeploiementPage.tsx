@@ -125,7 +125,7 @@ export default function DeploiementPage() {
 
   useEffect(() => {
     loadChantiers();
-  }, []);
+  }, [loadChantiers]);
 
   const [search, setSearch] = useState('');
   const [fStatut, setFStatut] = useState('');
