@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import React, { useEffect, useState, createContext, useContext, useCallback } from 'react';
 import type { SituationStatus, SituationType } from '@/types';
 import { statusLabel, statusColors, typeColors } from '@/utils';
@@ -191,8 +192,8 @@ export function Modal({
   onClose: () => void;
   title: string;
   children: React.ReactNode;
-  /** largeur sur grand écran : md (formulaires) ou lg (tableaux, historique) */
-  size?: 'md' | 'lg';
+  /** largeur sur grand écran : md (formulaires), lg (tableaux, historique), xl (grilles larges) */
+  size?: 'md' | 'lg' | 'xl';
 }) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -212,7 +213,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`bg-white w-full ${size === 'lg' ? 'sm:max-w-2xl' : 'sm:max-w-md'} rounded-t-2xl sm:rounded-2xl max-h-[92dvh] sm:max-h-[90vh] flex flex-col shadow-2xl animate-modal-in`}
+        className={`bg-white w-full ${size === 'xl' ? 'sm:max-w-5xl' : size === 'lg' ? 'sm:max-w-2xl' : 'sm:max-w-md'} rounded-t-2xl sm:rounded-2xl max-h-[92dvh] sm:max-h-[90vh] flex flex-col shadow-2xl animate-modal-in`}
       >
         <div className="flex items-start justify-between gap-3 px-4 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-slate-100 shrink-0">
           <h2 className="text-base sm:text-lg font-bold text-slate-800 min-w-0 break-words">{title}</h2>

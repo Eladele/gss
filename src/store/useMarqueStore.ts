@@ -4,6 +4,7 @@ import {
   MARQUE_DEFAUT,
   appliquerMarque,
   enregistrerMarque,
+  lireAbonnement,
   lireMarque,
   marqueEnCache,
   type Abonnement,
@@ -19,6 +20,8 @@ interface MarqueState {
   abonnement: Abonnement;
   chargee: boolean;
   charger: () => Promise<void>;
+  /** relit seulement le statut de l'abonnement (suspension) : petite requête */
+  verifierAbonnement: () => Promise<void>;
   sauver: (m: Marque) => Promise<void>;
   /** aperçu en direct pendant la personnalisation (sans enregistrer) */
   apercu: (m: Marque) => void;
@@ -42,6 +45,15 @@ export const useMarqueStore = create<MarqueState>((set, get) => ({
     } catch {
       // table absente ou hors ligne : on garde la marque connue
       set({ chargee: true });
+    }
+  },
+  verifierAbonnement: async () => {
+    try {
+      const abonnement = await lireAbonnement();
+      const a = get().abonnement;
+      if (a.statut !== abonnement.statut || a.fin !== abonnement.fin || a.message !== abonnement.message) set({ abonnement });
+    } catch {
+      // hors ligne : statut connu gardé
     }
   },
   sauver: async (m) => {

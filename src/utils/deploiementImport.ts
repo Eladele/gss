@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { jourVide, type JourAvancement } from './designZone';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Import du fichier "Avancement de déploiement" (.xlsx) — met à jour les
@@ -21,6 +22,17 @@ export interface AvancementParsed {
   endBox: number;
   cableMpo: number;
   cableDistribution: number;
+  /** lignes du fichier jour par jour (journal d'avancement) */
+  jours: JourAvancement[];
+}
+
+/** Date d'une cellule (date Excel, ou texte « 20/10/2026 ») en YYYY-MM-DD */
+function jourDe(v: unknown): string | null {
+  if (v && typeof v === 'object' && 'result' in v) v = (v as { result: unknown }).result;
+  if (v instanceof Date && !Number.isNaN(v.getTime())) return v.toISOString().slice(0, 10);
+  if (typeof v === 'number' && v > 20000 && v < 80000) return new Date(Date.UTC(1899, 11, 30) + v * 86400000).toISOString().slice(0, 10);
+  const m = String(v ?? '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : null;
 }
 
 export async function parseAvancementExcel(file: File): Promise<AvancementParsed> {
@@ -72,6 +84,8 @@ export async function parseAvancementExcel(file: File): Promise<AvancementParsed
   const cEndBox = col('end-box');
   const cCableMpo = col('transport mpo');
   const cCableDis = col('distibition') >= 0 ? col('distibition') : col('distribution');
+  const cScan = col('scan');
+  const parJour = new Map<string, JourAvancement>();
 
   const typeDeploiement: 'aerien' | 'souterrain' = cTranche >= 0 || cBlocage >= 0 ? 'souterrain' : 'aerien';
 
@@ -123,9 +137,26 @@ export async function parseAvancementExcel(file: File): Promise<AvancementParsed
     sums.endBox += num(row, cEndBox);
     sums.cableMpo += num(row, cCableMpo);
     sums.cableDistribution += num(row, cCableDis);
+
+    // journal : une ligne par date (une date répétée dans le fichier est additionnée)
+    const jour = jourDe(dateVal);
+    if (jour) {
+      const j = parJour.get(jour) ?? jourVide(jour);
+      j.poteaux += num(row, cPoteau);
+      j.xBox += num(row, cXBox);
+      j.hubBox += num(row, cHubBox);
+      j.subBox += num(row, cSubBox);
+      j.endBox += num(row, cEndBox);
+      j.cableMpoM += num(row, cCableMpo);
+      j.cableDistributionM += num(row, cCableDis);
+      j.scan += num(row, cScan);
+      parJour.set(jour, j);
+    }
   }
 
-  return { zone, typeDeploiement, ...sums };
+  // les dates sans aucun travail (lignes préparées d'avance dans le fichier) ne sont pas gardées
+  const jours = [...parJour.values()].filter((j) => j.poteaux || j.xBox || j.hubBox || j.subBox || j.endBox || j.cableMpoM || j.cableDistributionM || j.scan);
+  return { zone, typeDeploiement, ...sums, jours: jours.sort((a, b) => a.jour.localeCompare(b.jour)) };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

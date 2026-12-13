@@ -34,7 +34,7 @@ function isPlausibleFgp(fgp: string): boolean {
 }
 
 interface RejectedRow {
-  row: Record<string, any>;
+  row: Record<string, unknown>;
   reason: string;
 }
 
@@ -430,7 +430,7 @@ export default function ImportExcelPage() {
             <div className="mt-2 max-h-40 overflow-y-auto text-xs text-red-600 space-y-1">
               {rejectedRows.slice(0, 20).map((r, i) => (
                 <div key={i}>
-                  FGP {r.row.FGP} ({r.row.TYPE}) — {r.reason}
+                  FGP {String(r.row.FGP ?? '')} ({String(r.row.TYPE ?? '')}) — {r.reason}
                 </div>
               ))}
               {rejectedRows.length > 20 && <div>... et {rejectedRows.length - 20} autres (voir le fichier téléchargé)</div>}

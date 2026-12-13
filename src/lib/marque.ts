@@ -181,15 +181,31 @@ export async function lireMarque(client: SupabaseClient = supabase): Promise<{ m
   if (error) throw new Error(error.message);
   const val = (k: string) => lireJson((data ?? []).find((r) => r.key === k)?.value);
   const marque = marqueDepuisBase(val('marque'));
-  // logo dans Storage : téléchargé une fois, gardé en data URL (affichage et exports)
+  // Le logo vient SEULEMENT du Storage (bucket « marque ») : une ancienne image copiée dans
+  // app_settings est ignorée (réenregistrer la personnalisation l'envoie dans le Storage).
+  marque.logo = '';
   if (marque.logoUrl) {
     try {
       marque.logo = await dataUrlDepuis(marque.logoUrl);
     } catch {
-      // fichier introuvable : badge au nom de l'entreprise (ancienne data URL gardée si elle existe)
+      // fichier introuvable : logo GSS intégré
     }
   }
   return { marque, abonnement: abonnementDepuisBase(val('abonnement')) };
+}
+
+/** Abonnement seul (petite lecture) : vérifié régulièrement pour appliquer une suspension */
+export async function lireAbonnement(client: SupabaseClient = supabase): Promise<Abonnement> {
+  const { data, error } = await client.from('app_settings').select('value').eq('key', 'abonnement').maybeSingle();
+  if (error) throw new Error(error.message);
+  return abonnementDepuisBase(lireJson(data?.value));
+}
+
+/** Logo encore copié en image dans app_settings (à envoyer dans le Storage en réenregistrant) */
+export async function logoHorsStorage(client: SupabaseClient = supabase): Promise<boolean> {
+  const { data } = await client.from('app_settings').select('value').eq('key', 'marque').maybeSingle();
+  const o = lireJson(data?.value) as Record<string, unknown> | null;
+  return !!o && typeof o.logo === 'string' && o.logo.startsWith('data:image/');
 }
 
 /**

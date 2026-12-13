@@ -190,7 +190,7 @@ interface AppState {
   /** cas exceptionnel : le prêt se termine sans prélèvement sur le salaire */
   solderPret: (loanId: string, motif: string) => Promise<void>;
   loadChantiers: () => Promise<void>;
-  addChantier: (c: Partial<Chantier>) => Promise<void>;
+  addChantier: (c: Partial<Chantier>) => Promise<Chantier | null>;
   editChantier: (id: string, c: Partial<Chantier>) => Promise<void>;
   removeChantier: (id: string) => Promise<void>;
   loadReseauNoeuds: (zone?: string) => Promise<void>;
@@ -741,6 +741,7 @@ setDirectorSignature: async (base64) => {
           set((s) => ({ chantiers: [newChantier, ...s.chantiers] }));
           get().addNotification('Chantier créé', `${newChantier.nom} ajouté.`, 'ok');
         }
+        return newChantier;
       },
 
       editChantier: async (id, c) => {

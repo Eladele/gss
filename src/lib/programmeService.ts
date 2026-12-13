@@ -1164,27 +1164,48 @@ export async function deleteOts(ids: string[]): Promise<void> {
   }
 }
 
-/** Rafraîchit la page dès qu'une situation change (distribution, statut, réaffectation) */
+/**
+ * Rafraîchit la page quand une situation change (distribution, statut, réaffectation).
+ * Pour limiter les relectures (trafic Supabase) : les changements rapprochés sont regroupés
+ * (une relecture 2 s après le dernier, au plus tard 10 s après le premier), et un onglet caché
+ * ne relit rien : il relit une seule fois quand on revient dessus.
+ */
 export function subscribeProgramme(key: string, onChange: () => void): () => void {
   let t: ReturnType<typeof setTimeout> | null = null;
+  let premier = 0;
+  let enAttente = false; // changement reçu pendant que l'onglet était caché
+  const lancer = () => {
+    if (t) clearTimeout(t);
+    t = null;
+    premier = 0;
+    if (document.visibilityState !== 'visible') {
+      enAttente = true;
+      return;
+    }
+    onChange();
+  };
+  const signaler = () => {
+    const maintenant = Date.now();
+    if (!premier) premier = maintenant;
+    if (t) clearTimeout(t);
+    t = setTimeout(lancer, maintenant - premier >= 8000 ? 0 : 2000);
+  };
+  const auRetour = () => {
+    if (document.visibilityState === 'visible' && enAttente) {
+      enAttente = false;
+      onChange();
+    }
+  };
+  document.addEventListener('visibilitychange', auRetour);
   const channel = supabase
     .channel(`programme-${key}`)
-    .on('postgres_changes', { event: '*', schema: 'public', table: TABLE }, () => {
-      // un import Excel modifie des centaines de lignes : un seul rechargement
-      if (t) clearTimeout(t);
-      t = setTimeout(onChange, 500);
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'penalites' }, () => {
-      if (t) clearTimeout(t);
-      t = setTimeout(onChange, 500);
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'reclamations_faux_ok' }, () => {
-      if (t) clearTimeout(t);
-      t = setTimeout(onChange, 500);
-    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: TABLE }, signaler)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'penalites' }, signaler)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'reclamations_faux_ok' }, signaler)
     .subscribe();
   return () => {
     if (t) clearTimeout(t);
+    document.removeEventListener('visibilitychange', auRetour);
     supabase.removeChannel(channel);
   };
 }

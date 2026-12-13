@@ -12,9 +12,15 @@ export default function App() {
 
   // Le statut de l'entreprise est relu régulièrement : une suspension (ou un rétablissement)
   // décidée par le super-administrateur s'applique aussi aux sessions déjà ouvertes.
+  // Seul l'abonnement (une petite ligne) est relu : la marque complète (logo…) est lue au démarrage.
   useEffect(() => {
-    const relire = () => void useMarqueStore.getState().charger();
-    const t = window.setInterval(relire, 2 * 60 * 1000);
+    let derniere = Date.now();
+    const relire = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - derniere < 60 * 1000) return;
+      derniere = Date.now();
+      void useMarqueStore.getState().verifierAbonnement();
+    };
+    const t = window.setInterval(relire, 10 * 60 * 1000);
     window.addEventListener('focus', relire);
     return () => {
       window.clearInterval(t);

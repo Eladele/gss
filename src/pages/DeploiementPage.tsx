@@ -5,6 +5,10 @@ import { Card, CardHeader, Button, Modal, Select, Input, EmptyState, StatCard, P
 import { errMsg } from '@/utils';
 import { parseAvancementExcel, parseKmlOrKmz, type AvancementParsed, type KmlParsed } from '@/utils/deploiementImport';
 import type { Chantier } from '@/types';
+import { ImportDesign } from '@/components/deploiement/ImportDesign';
+import { ChantierDetail } from '@/components/deploiement/ChantierDetail';
+import { enregistrerJours } from '@/lib/deploiementService';
+import { ExportAvancement } from '@/components/deploiement/ExportAvancement';
 
 function pct(fait: number, prevu: number): number {
   if (!prevu) return 0;
@@ -111,6 +115,13 @@ export default function DeploiementPage() {
   const editChantier = useAppStore((s) => s.editChantier);
   const removeChantier = useAppStore((s) => s.removeChantier);
   const { showToast } = useToast();
+  const user = useAppStore((s) => s.user);
+  // import, saisie et modification : administrateur et superviseur ; directeur : consultation et export
+  const peutModifier = user?.role === 'admin' || user?.role === 'superviseur';
+  const [designOuvert, setDesignOuvert] = useState<{ chantier: Chantier | null } | null>(null);
+  const [detail, setDetail] = useState<Chantier | null>(null);
+
+  const [exportChantier, setExportChantier] = useState<Chantier | null>(null);
 
   useEffect(() => {
     loadChantiers();
@@ -179,12 +190,22 @@ export default function DeploiementPage() {
           cableMpoPoseM: d.cableMpo,
           cableDistributionPoseM: d.cableDistribution,
         };
-        if (importPreview.targetId === '__new__') {
-          await addChantier({ nom: `Zone ${importPreview.zone}`, zone: importPreview.zone, ...patch });
+        let id = importPreview.targetId;
+        if (id === '__new__') {
+          id = (await addChantier({ nom: `Zone ${importPreview.zone}`, zone: importPreview.zone, ...patch }))?.id ?? '';
         } else {
-          await editChantier(importPreview.targetId, { zone: importPreview.zone, ...patch });
+          await editChantier(id, { zone: importPreview.zone, ...patch });
         }
-        showToast('Avancement importé', 'success');
+        // journal jour par jour (pour l'export Excel d'avancement) : les dates du fichier remplacent celles déjà saisies
+        if (id && d.jours.length) {
+          try {
+            const poses = await enregistrerJours(id, d.jours, user?.name);
+            useAppStore.setState((s) => ({ chantiers: s.chantiers.map((x) => (x.id === id ? { ...x, ...poses } : x)) }));
+          } catch (e) {
+            showToast('Totaux importés, mais journal non enregistré — ' + errMsg(e), 'warning');
+          }
+        }
+        showToast(`Avancement importé (${d.jours.length} jour(s))`, 'success');
       } else {
         const d = importPreview.data;
         const patch: Partial<Chantier> = {
@@ -281,7 +302,11 @@ export default function DeploiementPage() {
           <h1 className="text-2xl font-black text-slate-900">Chantiers de déploiement</h1>
           <p className="text-slate-400 text-sm">Avancement réseau — poteaux (aérien) ou tranchée/blocage/ouverture (souterrain), boîtiers, câbles.</p>
         </div>
+        {peutModifier && (
         <div className="flex items-center gap-2 flex-wrap">
+          <Button variant="outline" onClick={() => setDesignOuvert({ chantier: null })}>
+            Importer design (PDF + captures)
+          </Button>
           <input
             ref={excelInputRef}
             type="file"
@@ -310,6 +335,7 @@ export default function DeploiementPage() {
           </Button>
           <Button onClick={openNew}>Nouveau chantier</Button>
         </div>
+        )}
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -358,9 +384,19 @@ export default function DeploiementPage() {
                       </div>
                       <p className="text-xs text-slate-400">{[c.zone, c.ville, c.equipeNom].filter(Boolean).join(' — ') || '—'}</p>
                     </div>
-                    <div className="flex gap-2 items-center">
-                      <BtnEdit onClick={() => openEdit(c)} />
-                      <BtnDelete onClick={() => handleDelete(c)} />
+                    <div className="flex gap-2 items-center flex-wrap">
+                      <Button size="sm" variant="outline" onClick={() => setDetail(c)}>
+                        Avancement et câbles
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setExportChantier(c)}>
+                        Excel
+                      </Button>
+                      {peutModifier && (
+                        <>
+                          <BtnEdit onClick={() => openEdit(c)} />
+                          <BtnDelete onClick={() => handleDelete(c)} />
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -605,6 +641,23 @@ export default function DeploiementPage() {
           </div>
         )}
       </Modal>
+
+      {designOuvert && (
+        <ImportDesign open onClose={() => setDesignOuvert(null)} chantiers={chantiers} chantierInitial={designOuvert.chantier} />
+      )}
+      {exportChantier && <ExportAvancement chantier={exportChantier} onClose={() => setExportChantier(null)} />}
+      {detail && (
+        <ChantierDetail
+          key={detail.id}
+          chantier={chantiers.find((c) => c.id === detail.id) ?? detail}
+          peutModifier={peutModifier}
+          onClose={() => setDetail(null)}
+          onReimporter={() => {
+            setDesignOuvert({ chantier: detail });
+            setDetail(null);
+          }}
+        />
+      )}
     </div>
   );
 }

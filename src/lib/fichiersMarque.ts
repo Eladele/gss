@@ -15,6 +15,32 @@ export type FichierMarque = 'logo' | 'signature';
 
 /** adresse du fichier → data URL (téléchargé une fois par session) */
 const images = new Map<string, string>();
+
+// Cache sur l'appareil : le logo et la signature ne sont téléchargés qu'une fois, puis revérifiés
+// une fois par jour (requête conditionnelle : si le fichier n'a pas changé, rien n'est retéléchargé).
+const CLE_IMAGES = 'gss.images';
+const UN_JOUR = 24 * 60 * 60 * 1000;
+type ImageGardee = { dataUrl: string; le: number };
+function imagesGardees(): Record<string, ImageGardee> {
+  try {
+    const o = JSON.parse(localStorage.getItem(CLE_IMAGES) ?? '{}');
+    return o && typeof o === 'object' ? o : {};
+  } catch {
+    return {};
+  }
+}
+function garderImage(url: string, dataUrl: string) {
+  try {
+    const o = imagesGardees();
+    o[url] = { dataUrl, le: Date.now() };
+    // au plus 6 images (logo, signature, anciennes versions)
+    const cles = Object.keys(o).sort((a, b) => o[b].le - o[a].le);
+    for (const k of cles.slice(6)) delete o[k];
+    localStorage.setItem(CLE_IMAGES, JSON.stringify(o));
+  } catch {
+    /* stockage plein ou indisponible : l'image sera retéléchargée */
+  }
+}
 /** adresse de la base → identifiants d'administrateur acceptés */
 const identifiants = new Map<string, { nom: string; mdp: string }>();
 
@@ -25,12 +51,27 @@ export const estAdresse = (v: unknown): v is string => typeof v === 'string' && 
 /** Image déjà connue pour cette adresse (envoyée ou téléchargée pendant la session) */
 export const imageConnue = (url: string) => images.get(url);
 
-/** Télécharge l'image et la rend en data URL */
+/** Image du Storage en data URL : mémoire, puis cache de l'appareil (moins d'un jour), sinon téléchargement */
 export async function dataUrlDepuis(url: string): Promise<string> {
   const connue = images.get(url);
   if (connue) return connue;
-  const rep = await fetch(url);
-  if (!rep.ok) throw new Error(`Image introuvable (${rep.status})`);
+  const gardee = imagesGardees()[url];
+  if (gardee && Date.now() - gardee.le < UN_JOUR) {
+    images.set(url, gardee.dataUrl);
+    return gardee.dataUrl;
+  }
+  // « no-cache » : le navigateur redemande avec son ETag ; fichier inchangé → réponse 304 sans contenu
+  let rep: Response;
+  try {
+    rep = await fetch(url, { cache: 'no-cache' });
+  } catch (e) {
+    if (gardee) return gardee.dataUrl; // hors ligne : dernière version connue
+    throw e;
+  }
+  if (!rep.ok) {
+    if (gardee && rep.status >= 500) return gardee.dataUrl;
+    throw new Error(`Image introuvable (${rep.status})`);
+  }
   const blob = await rep.blob();
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const r = new FileReader();
@@ -39,6 +80,7 @@ export async function dataUrlDepuis(url: string): Promise<string> {
     r.readAsDataURL(blob);
   });
   images.set(url, dataUrl);
+  garderImage(url, dataUrl);
   return dataUrl;
 }
 
@@ -76,6 +118,7 @@ export async function envoyerFichierMarque(fichier: FichierMarque, dataUrl: stri
     if (!error && typeof data?.url === 'string') {
       identifiants.set(base, auth);
       images.set(data.url, dataUrl);
+      garderImage(data.url, dataUrl);
       return data.url;
     }
     const e = await messageErreur(error ?? { message: 'Réponse inattendue' });

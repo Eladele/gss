@@ -121,12 +121,16 @@ export const useCaisseStore = create<CaisseState>()((set, get) => ({
     // hors ligne (pas d'internet / DNS) ou onglet caché : on n'interroge pas la base pour rien
     // (sinon des dizaines d'erreurs ERR_NAME_NOT_RESOLVED) ; on resynchronise au retour du réseau
     const enLigne = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+    // au plus une relecture complète toutes les 2 minutes (le temps réel signale déjà chaque changement)
+    let derniereResync = Date.now();
     const resync = () => {
       if (!enLigne() || document.visibilityState !== 'visible') return;
+      if (Date.now() - derniereResync < 2 * 60_000) return;
+      derniereResync = Date.now();
       fetchNotifications(user.id).then((notifications) => set({ notifications }), () => undefined);
       scheduleReload();
     };
-    const poll = setInterval(resync, 60_000);
+    const poll = setInterval(resync, 5 * 60_000);
     document.addEventListener('visibilitychange', resync);
     window.addEventListener('online', resync);
 

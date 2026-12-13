@@ -11,6 +11,13 @@ import type { Situation, Equipe, ImportRecord, User, Employee, LeaveRecord, Vehi
 
 const EQUIPE = 'team:teams!team_id(name)';
 
+/**
+ * Ligne brute renvoyée par Supabase (colonnes snake_case, jointures). Le schéma n'est pas généré
+ * en types TypeScript : chaque fonction map… la convertit en type de l'application.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type LigneBase = Record<string, any>;
+
 /** { team_id } pour un nom d'équipe ; {} si le nom n'est pas fourni (champ inchangé) */
 async function colEquipe(nom: string | null | undefined): Promise<{ team_id?: string | null }> {
   if (nom === undefined) return {};
@@ -139,7 +146,7 @@ export async function updateSituationStatus(
 ): Promise<void> {
   // Rx, ranging et statut réseau ne sont plus enregistrés ici : ils viennent du fichier de scan
   const now = new Date().toISOString();
-  const payload: Record<string, any> = { status, comment, updated_at: now };
+  const payload: Record<string, unknown> = { status, comment, updated_at: now };
   if (dateClt) payload.date_mise_en_service = dateClt;
   if (extra) {
     if (extra.poteau !== undefined) payload.poteau = extra.poteau;
@@ -267,7 +274,6 @@ export async function createEquipe(equipe: Partial<Equipe>): Promise<Equipe | nu
     if (profileError) {
       console.error('createEquipe profile error:', profileError);
     } else if (fnData?.tempPassword) {
-      // eslint-disable-next-line no-alert
       alert(`Compte créé pour ${equipe.leader}.\nMot de passe temporaire : ${fnData.tempPassword}\n(à communiquer une seule fois — non récupérable ensuite)`);
     }
   }
@@ -277,7 +283,7 @@ export async function createEquipe(equipe: Partial<Equipe>): Promise<Equipe | nu
 }
 
 export async function updateEquipe(id: string, patch: Partial<Equipe>): Promise<void> {
-  const payload: Record<string, any> = {};
+  const payload: Record<string, unknown> = {};
   if (patch.name !== undefined) payload.name = patch.name;
   if (patch.color !== undefined) payload.color = patch.color;
   if (patch.ville !== undefined) payload.ville = patch.ville;
@@ -337,7 +343,7 @@ export async function deleteImportRecord(id: string): Promise<void> {
 
 // ─── MAPPERS ─────────────────────────────────────────────────────────────────
 
-function mapSituation(row: any): Situation {
+function mapSituation(row: LigneBase): Situation {
   return {
     id: row.id,
     fgp: row.fgp ?? '',
@@ -411,7 +417,7 @@ function normalizeVille(raw?: string | null): string {
   return raw!; // valeur déjà correcte / inconnue, on la laisse telle quelle
 }
 
-function mapEquipe(row: any): Equipe {
+function mapEquipe(row: LigneBase): Equipe {
   const compteChef = ((row.comptes ?? []) as { name: string; role: string }[]).find((p) => p.role === 'chef');
   return {
     id: row.id,
@@ -425,7 +431,7 @@ function mapEquipe(row: any): Equipe {
   };
 }
 
-function mapEmployee(row: any): Employee {
+function mapEmployee(row: LigneBase): Employee {
   return {
     id: row.id,
     mle: row.mle ?? '',
@@ -447,7 +453,7 @@ function mapEmployee(row: any): Employee {
   };
 }
 
-function mapVehicle(row: any): Vehicle {
+function mapVehicle(row: LigneBase): Vehicle {
   return {
     id: row.id,
     type: row.type,
@@ -461,7 +467,7 @@ function mapVehicle(row: any): Vehicle {
   };
 }
 
-function mapMateriel(row: any): Materiel {
+function mapMateriel(row: LigneBase): Materiel {
   return {
     id: row.id,
     code: row.code ?? '',
@@ -474,7 +480,7 @@ function mapMateriel(row: any): Materiel {
   };
 }
 
-function mapLeave(row: any): LeaveRecord {
+function mapLeave(row: LigneBase): LeaveRecord {
   return {
     id: row.id,
     employeeId: row.employee_id,
@@ -488,7 +494,7 @@ function mapLeave(row: any): LeaveRecord {
   };
 }
 
-function mapImportRecord(row: any): ImportRecord {
+function mapImportRecord(row: LigneBase): ImportRecord {
   return {
     id: row.id,
     fileName: row.file_name,
@@ -551,16 +557,18 @@ export async function fetchDirectorSignature(): Promise<string | null> {
     return null;
   }
   const v: string | null = data?.value ?? null;
-  // signature dans Storage : téléchargée et rendue en data URL (exports inchangés)
-  if (estAdresse(v)) {
-    try {
-      return await dataUrlDepuis(v);
-    } catch (e) {
-      console.error('fetchDirectorSignature : image introuvable', e);
-      return null;
-    }
+  // La signature vient SEULEMENT du Storage : une ancienne image copiée dans app_settings est
+  // ignorée (signature par défaut) ; la réenregistrer dans les paramètres l'envoie dans le Storage.
+  if (!estAdresse(v)) {
+    if (v) console.warn('Signature encore enregistrée en image dans app_settings : réenregistrez-la pour l’envoyer dans le Storage.');
+    return null;
   }
-  return v;
+  try {
+    return await dataUrlDepuis(v);
+  } catch (e) {
+    console.error('fetchDirectorSignature : image introuvable', e);
+    return null;
+  }
 }
 
 /** Signature du directeur : envoyée dans le bucket « marque » ; app_settings ne garde que son adresse */
@@ -722,7 +730,7 @@ export async function deleteEmployee(id: string): Promise<void> {
 
 // ─── PRÊTS ─────────────────────────────────────────────────────────────────────
 
-function mapLoan(row: any): Loan {
+function mapLoan(row: LigneBase): Loan {
   return {
     id: row.id,
     employeeId: row.employee_id,
@@ -802,7 +810,7 @@ export async function updateLoan(
     moisPremierPrelevement: string;
   }>,
 ): Promise<Loan | null> {
-  const payload: Record<string, any> = {};
+  const payload: Record<string, unknown> = {};
   if (patch.montantTotal !== undefined) payload.montant_total = patch.montantTotal;
   if (patch.mensualite !== undefined) payload.mensualite = patch.mensualite;
   if (patch.dateDebut !== undefined) payload.date_debut = patch.dateDebut;
@@ -856,7 +864,7 @@ export async function fetchLoanPayments(): Promise<LoanPayment[]> {
     console.error('fetchLoanPayments:', error);
     return [];
   }
-  return (data ?? []).map((r: any) => ({
+  return (data ?? []).map((r: LigneBase) => ({
     id: r.id,
     loanId: r.loan_id,
     month: r.month,
@@ -867,7 +875,7 @@ export async function fetchLoanPayments(): Promise<LoanPayment[]> {
 
 // ─── MOIS DE PAIE (date de distribution libre) ────────────────────────────────
 
-function mapSalaryMonth(r: any): SalaryMonth {
+function mapSalaryMonth(r: LigneBase): SalaryMonth {
   return {
     mois: r.mois,
     dateDistribution: r.date_distribution,
@@ -942,7 +950,7 @@ export async function annulerDistribution(mois: string): Promise<void> {
 
 // ─── CHANTIERS (déploiement) ───────────────────────────────────────────────────
 
-function mapChantier(row: any): Chantier {
+function mapChantier(row: LigneBase): Chantier {
   return {
     id: row.id,
     nom: row.nom,
@@ -982,8 +990,8 @@ function mapChantier(row: any): Chantier {
   };
 }
 
-async function toDbChantier(c: Partial<Chantier>): Promise<Record<string, any>> {
-  const payload: Record<string, any> = {};
+async function toDbChantier(c: Partial<Chantier>): Promise<Record<string, unknown>> {
+  const payload: Record<string, unknown> = {};
   if (c.nom !== undefined) payload.nom = c.nom;
   if (c.zone !== undefined) payload.zone = c.zone || null;
   if (c.ville !== undefined) payload.ville = c.ville || null;
@@ -1061,7 +1069,7 @@ export async function deleteChantier(id: string): Promise<void> {
 
 // ─── ARBORESCENCE RÉSEAU (OLT/Closures/X-BOX/HUB-BOX/SUB-BOX/END-BOX) ──────────
 
-function mapNoeud(row: any): NoeudReseau {
+function mapNoeud(row: LigneBase): NoeudReseau {
   return {
     id: row.id,
     zone: row.zone,
@@ -1216,7 +1224,7 @@ export async function createVehicle(v: Partial<Vehicle>): Promise<Vehicle | null
 }
 
 export async function updateVehicle(id: string, v: Partial<Vehicle>): Promise<void> {
-  const payload: Record<string, any> = {
+  const payload: Record<string, unknown> = {
     type: v.type,
     immatriculation: v.immatriculation,
     statut: v.statut,
@@ -1286,7 +1294,7 @@ export async function deleteMateriel(id: string): Promise<void> {
   if (error) console.error('deleteMateriel:', error);
 }
 
-function mapScan(row: any): ScanRecord {
+function mapScan(row: LigneBase): ScanRecord {
   return {
     id: row.id,
     zone: row.zone ?? '',
@@ -1482,7 +1490,7 @@ export interface ScanImportSnapshot {
   } | null;
 }
 
-function mapScanSnapshot(row: any): ScanImportSnapshot {
+function mapScanSnapshot(row: LigneBase): ScanImportSnapshot {
   return {
     id: row.id,
     importedAt: row.imported_at,
@@ -1682,7 +1690,7 @@ export async function changePassword(userId: string, currentPassword: string, ne
     // corps JSON (avec notre message précis) est accessible via error.context.
     let message = 'Échec du changement de mot de passe';
     try {
-      const ctx = (error as any)?.context;
+      const ctx = (error as { context?: { json?: () => Promise<{ error?: string }> } } | null)?.context;
       if (ctx?.json) {
         const body = await ctx.json();
         if (body?.error) message = body.error;

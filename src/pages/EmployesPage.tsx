@@ -163,8 +163,8 @@ export default function EmployesPage() {
       }
       setEmpModal(false);
       setEditing(null);
-    } catch (err: any) {
-      showToast('Erreur : ' + (err?.message || 'échec de l’enregistrement'), 'error');
+    } catch (err) {
+      showToast('Erreur : ' + ((err instanceof Error ? err.message : '') || 'échec de l’enregistrement'), 'error');
     } finally {
       setSaving(false);
     }
@@ -251,7 +251,7 @@ export default function EmployesPage() {
 
               <Select
                 value={fStatut}
-                onChange={(e) => setFStatut(e.target.value as any)}
+                onChange={(e) => setFStatut(e.target.value as typeof fStatut)}
                 style={{ width: 'auto' }}
               >
                 <option value="tous">Tous les statuts</option>
