@@ -114,6 +114,24 @@ export interface LigneRefusee {
   raison: string;
 }
 
+/** Retire les caractères de contrôle (dont \u0000, refusé par PostgreSQL dans un `text`)
+ *  issus des fichiers importés, puis les séparateurs « · » laissés orphelins. */
+function nettoyerTexte(s: string): string {
+  return s
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/(\s*·\s*)+$/, '')
+    .replace(/^(\s*·\s*)+/, '')
+    .replace(/(\s*·\s*){2,}/g, ' · ')
+    .trim();
+}
+
+function nettoyerValeur<T>(v: T): T {
+  if (typeof v === 'string') return nettoyerTexte(v) as T;
+  if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? nettoyerTexte(x) : x)).filter((x) => x !== '') as T;
+  return v;
+}
+
 /** Crée ou met à jour les lignes et renvoie fgp → ligne_id.
  *  Seuls les champs renseignés sont écrits : une information déjà connue n'est
  *  jamais effacée par un fichier qui ne la contient pas.
@@ -126,7 +144,8 @@ export async function upsertLignes(
   const out = new Map<string, string>();
   const refus: LigneRefusee[] = [];
   const parFgp = new Map<string, LigneInfos>();
-  lignes.forEach((l) => {
+  lignes.forEach((brute) => {
+    const l = Object.fromEntries(Object.entries(brute).map(([k, v]) => [k, nettoyerValeur(v)])) as LigneInfos;
     const fgp = (l.fgp ?? '').trim();
     if (fgp) parFgp.set(fgp, { ...parFgp.get(fgp), ...Object.fromEntries(Object.entries(l).filter(([, v]) => v !== undefined && v !== '')), fgp });
   });

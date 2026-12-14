@@ -65,6 +65,7 @@ import {
   fetchReseauNoeuds,
   createReseauNoeud,
   deleteReseauNoeud,
+  remplacerReseauZone,
   estSuperadmin,
 } from '@/lib/supabaseService';
 
@@ -196,6 +197,7 @@ interface AppState {
   loadReseauNoeuds: (zone?: string) => Promise<void>;
   addReseauNoeud: (n: Partial<NoeudReseau>) => Promise<void>;
   removeReseauNoeud: (id: string) => Promise<void>;
+  replaceReseauZone: (zone: string, noeuds: Omit<NoeudReseau, 'createdAt'>[]) => Promise<number>;
   // Véhicules (admin uniquement)
   loadVehicles: () => Promise<void>;
   addVehicle: (v: Partial<Vehicle>) => Promise<void>;
@@ -770,6 +772,12 @@ setDirectorSignature: async (base64) => {
       removeReseauNoeud: async (id) => {
         await deleteReseauNoeud(id);
         set((s) => ({ reseauNoeuds: s.reseauNoeuds.filter((n) => n.id !== id && n.parentId !== id) }));
+      },
+
+      replaceReseauZone: async (zone, noeuds) => {
+        const crees = await remplacerReseauZone(zone, noeuds);
+        set((s) => ({ reseauNoeuds: [...s.reseauNoeuds.filter((n) => n.zone !== zone), ...crees] }));
+        return crees.length;
       },
 
       // ─── Véhicules ────────────────────────────────────────────────────────────

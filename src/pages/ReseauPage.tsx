@@ -4,6 +4,8 @@ import { usePerimetre } from '@/hooks/usePerimetre';
 import { Card, CardHeader, CardTitle, Button, Modal, Select, Input, EmptyState, useToast } from '@/components/ui';
 import { errMsg } from '@/utils';
 import type { NoeudReseau, TypeNoeudReseau } from '@/types';
+import { fetchCables, fetchDesign } from '@/lib/deploiementService';
+import { reseauDepuisDesign } from '@/utils/reseauDepuisDesign';
 
 const TYPE_LABELS: Record<TypeNoeudReseau, string> = {
   olt: 'OLT',
@@ -218,7 +220,9 @@ export default function ReseauPage() {
   const loadReseauNoeuds = useAppStore((s) => s.loadReseauNoeuds);
   const addReseauNoeud = useAppStore((s) => s.addReseauNoeud);
   const removeReseauNoeud = useAppStore((s) => s.removeReseauNoeud);
+  const replaceReseauZone = useAppStore((s) => s.replaceReseauZone);
   const { showToast } = useToast();
+  const [generation, setGeneration] = useState(false);
 
   const [zone, setZone] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -346,7 +350,47 @@ export default function ReseauPage() {
     }
   };
 
-  const freeRatio = selected && selected.nbPorts > 0 ? Math.round(((selected.nbPorts - selected.portsOccupes) / selected.nbPorts) * 100) : null;
+  // Arborescence de la zone construite depuis le design PDF importé dans Déploiement
+  const genererDepuisDesign = async () => {
+    const chantier = chantiers.find((c) => c.zone === zone);
+    if (!chantier) {
+      showToast('Aucun chantier de déploiement pour cette zone', 'error');
+      return;
+    }
+    setGeneration(true);
+    try {
+      const [design, cables] = await Promise.all([fetchDesign(chantier.id), fetchCables(chantier.id)]);
+      if (!design && !cables.length) {
+        showToast(`Aucun design PDF importé pour ${chantier.nom} (Déploiement → Importer le design)`, 'error');
+        return;
+      }
+      const noeuds = reseauDepuisDesign(zone, design, cables, () => crypto.randomUUID());
+      if (noeuds.length <= 1) {
+        showToast('Le design importé ne contient ni X-Box ni Hub Box', 'error');
+        return;
+      }
+      if (
+        nodesForZone.length > 0 &&
+        !confirm(`La zone ${zone} a déjà ${nodesForZone.length} nœud(s). Les remplacer par les ${noeuds.length} nœuds du design PDF ?`)
+      )
+        return;
+      const nb = await replaceReseauZone(zone, noeuds);
+      setSelectedId(null);
+      showToast(`${nb} nœuds générés depuis le design`, 'success');
+    } catch (err: unknown) {
+      showToast('Échec — ' + errMsg(err), 'error');
+    } finally {
+      setGeneration(false);
+    }
+  };
+
+  const freeRatio =selected && selected.nbPorts > 0 ? Math.round(((selected.nbPorts - selected.portsOccupes) / selected.nbPorts) * 100) : null;
+  // Ports du nœud sélectionné : numérotés depuis 0 si un enfant est branché sur le port 0 (OLT),
+  // occupés = ports où un enfant est branché (sinon, sans enfants saisis, les N premiers)
+  const premierPort = selectedChildren.some((c) => c.parentPort === 0) ? 0 : 1;
+  const portsSelection = selected ? Array.from({ length: selected.nbPorts }, (_, i) => i + premierPort) : [];
+  const portOccupe = (port: number, i: number) =>
+    selectedChildren.some((c) => c.parentPort != null) ? selectedChildren.some((c) => c.parentPort === port) : i < (selected?.portsOccupes ?? 0);
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -365,6 +409,9 @@ export default function ReseauPage() {
               </option>
             ))}
           </Select>
+          <Button variant="outline" onClick={genererDepuisDesign} disabled={!zone || generation}>
+            {generation ? '...' : 'Générer depuis le design PDF'}
+          </Button>
           <Button onClick={openNew}>{selected ? `Ajouter sous ${selected.nom}` : 'Ajouter un nœud'}</Button>
         </div>
       </div>
@@ -456,12 +503,11 @@ export default function ReseauPage() {
               <div>
                 <p className="text-xs font-bold text-slate-500 mb-2">Structure interne</p>
                 <div className="flex gap-2 flex-wrap">
-                  {Array.from({ length: selected.nbPorts }).map((_, i) => {
-                    const portNum = i + 1;
-                    const occupied = i < selected.portsOccupes;
+                  {portsSelection.map((portNum, i) => {
+                    const occupied = portOccupe(portNum, i);
                     return (
                       <div
-                        key={i}
+                        key={portNum}
                         className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold ${
                           occupied ? 'bg-teal-500 text-white' : 'bg-slate-100 text-slate-400 border border-slate-200'
                         }`}
@@ -495,11 +541,10 @@ export default function ReseauPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {Array.from({ length: selected.nbPorts }).map((_, i) => {
-                        const portNum = i + 1;
+                      {portsSelection.map((portNum) => {
                         const child = selectedChildren.find((c) => c.parentPort === portNum);
                         return (
-                          <tr key={i} className="border-b border-slate-50">
+                          <tr key={portNum}className="border-b border-slate-50">
                             <td className="px-3 py-2 font-semibold text-slate-700">{portNum}</td>
                             <td className="px-3 py-2 text-slate-500">{child ? TYPE_LABELS[child.type] : '—'}</td>
                             <td className="px-3 py-2 text-slate-500">{child ? child.nom : <span className="text-slate-300">Libre</span>}</td>

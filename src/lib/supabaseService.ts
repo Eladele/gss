@@ -1129,6 +1129,42 @@ export async function createReseauNoeud(n: Partial<NoeudReseau>): Promise<NoeudR
   return data ? mapNoeud(data) : null;
 }
 
+/** Remplace toute l'arborescence d'une zone (nœuds triés parents d'abord, ids déjà attribués) */
+export async function remplacerReseauZone(zone: string, noeuds: Omit<NoeudReseau, 'createdAt'>[]): Promise<NoeudReseau[]> {
+  const del = await supabase.from('reseau_noeuds').delete().eq('zone', zone);
+  if (del.error) {
+    console.error('remplacerReseauZone:', del.error);
+    throw new Error(del.error.message);
+  }
+  const lignes = noeuds.map((n) => ({
+    id: n.id,
+    zone,
+    type: n.type,
+    nom: n.nom,
+    sn: n.sn || null,
+    parent_id: n.parentId || null,
+    parent_port: n.parentPort ?? null,
+    cable_sn: n.cableSn || null,
+    cable_longueur_m: n.cableLongueurM ?? null,
+    cable_distance_reelle_m: n.cableDistanceReelleM ?? null,
+    nb_ports: n.nbPorts,
+    ports_occupes: n.portsOccupes,
+    coordonnees: n.coordonnees || null,
+    puissance_optique_dbm: n.puissanceOptiqueDbm ?? null,
+    notes: n.notes || null,
+  }));
+  const crees: NoeudReseau[] = [];
+  for (let i = 0; i < lignes.length; i += 500) {
+    const { data, error } = await supabase.from('reseau_noeuds').insert(lignes.slice(i, i + 500)).select();
+    if (error) {
+      console.error('remplacerReseauZone:', error);
+      throw new Error(error.message);
+    }
+    crees.push(...(data ?? []).map(mapNoeud));
+  }
+  return crees;
+}
+
 export async function deleteReseauNoeud(id: string): Promise<void> {
   const { error } = await supabase.from('reseau_noeuds').delete().eq('id', id);
   if (error) {
