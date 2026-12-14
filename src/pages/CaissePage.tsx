@@ -917,6 +917,9 @@ function DetailModal({
   onDelete: () => void;
 }) {
   const user = useAppStore((s) => s.user)!;
+  const vehicule = useAppStore((s) => s.vehicles.find((v) => v.id === op.vehiculeId));
+  const materiel = useAppStore((s) => s.materiels.find((m) => m.id === op.materielId));
+  const equipe = useAppStore((s) => s.equipes.find((e) => e.id === op.teamId));
   // La comptable gère les dépenses, le directeur les alimentations
   const manager = op.type === 'depense' ? isComptable(user) : isDirecteur(user);
   const mine = op.demandeParId === user.id;
@@ -943,6 +946,9 @@ function DetailModal({
       {row('Date', dayLabel(op.date))}
       {op.type === 'depense' && row('Catégorie', c.label)}
       {row('Lieu / chantier', op.chantier)}
+      {row('Véhicule', vehicule && `${vehicule.type} ${vehicule.immatriculation}`)}
+      {row('Matériel', materiel && `${materiel.nom}${materiel.code ? ` (${materiel.code})` : ''}`)}
+      {row('Équipe', equipe?.name)}
       {row('Demandé par', op.demandeParNom)}
       {row(op.statut === 'rejetee' ? 'Refusé par' : 'Traité par', op.traiteParNom && `${op.traiteParNom}${op.traiteLe ? ' · ' + new Date(op.traiteLe).toLocaleDateString('fr-FR') : ''}`)}
       {row('Motif du refus', op.motifRejet)}

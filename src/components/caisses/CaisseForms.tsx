@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button, Input, Modal, Select, Textarea, useToast } from '@/components/ui';
 import { useCaisseStore, isComptable, isDirecteur, isSuperviseurCaisse } from '@/store/useCaisseStore';
 import { useAppStore } from '@/store/useAppStore';
 import { CATEGORIES, guessCategorie, guessChantier, mru, parseWhatsApp, todayISO, shortDate, soldes, type ParsedLine } from '@/utils/caisse';
 import { errMsg } from '@/utils';
+import { teamIdDe } from '@/utils/tracabilite';
 import { Caisse, CaisseOperation, CaisseOpType } from '@/types';
 
 const label = 'block text-xs font-semibold text-slate-500 mb-1.5';
@@ -70,6 +71,38 @@ export function OperationModal({
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // Traçabilité : véhicule / matériel concerné et équipe à qui imputer la dépense
+  const vehicles = useAppStore((s) => s.vehicles);
+  const materiels = useAppStore((s) => s.materiels);
+  const equipes = useAppStore((s) => s.equipes);
+  const loadVehicles = useAppStore((s) => s.loadVehicles);
+  const loadMateriels = useAppStore((s) => s.loadMateriels);
+  const [vehiculeId, setVehiculeId] = useState(editing?.vehiculeId ?? '');
+  const [materielId, setMaterielId] = useState(editing?.materielId ?? '');
+  const [teamId, setTeamId] = useState(editing?.teamId ?? '');
+  useEffect(() => {
+    if (!open || type !== 'depense') return;
+    if (!vehicles.length) loadVehicles();
+    if (!materiels.length) loadMateriels();
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const choisirVehicule = (id: string) => {
+    setVehiculeId(id);
+    if (id) setMaterielId('');
+    const nom = vehicles.find((v) => v.id === id)?.equipeNom;
+    if (id) setTeamId(teamIdDe(equipes, nom) ?? '');
+  };
+  const choisirMateriel = (id: string) => {
+    setMaterielId(id);
+    if (id) setVehiculeId('');
+    const nom = materiels.find((m) => m.id === id)?.equipeNom;
+    if (id) setTeamId(teamIdDe(equipes, nom) ?? '');
+  };
+  // liens envoyés seulement s'ils existent ou existaient (base sans la migration : rien ne casse)
+  const liens = () =>
+    vehiculeId || materielId || teamId || editing?.vehiculeId || editing?.materielId || editing?.teamId
+      ? { vehiculeId: vehiculeId || null, materielId: materielId || null, teamId: teamId || null }
+      : {};
+
   const isDep = type === 'depense';
   // Qui crée quoi :
   //  • dépense      : superviseur → DEMANDE à la comptable ; comptable → enregistrée directement
@@ -99,6 +132,7 @@ export function OperationModal({
           categorie: isDep ? categorie : 'alimentation',
           chantier,
           note,
+          ...(isDep ? liens() : {}),
         });
         showToast('Opération modifiée', 'success');
       } else {
@@ -114,6 +148,7 @@ export function OperationModal({
             trsId: null,
             note,
             statut: 'validee',
+            ...(isDep ? liens() : {}),
           },
         ]);
         showToast('Opération enregistrée', 'success');
@@ -191,6 +226,37 @@ export function OperationModal({
                   setCatTouched(true);
                 }}
               />
+            </div>
+            <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-3 space-y-2">
+              <span className={label}>Pour quel véhicule / matériel ? (traçabilité, facultatif)</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <Select aria-label="Véhicule" className="w-full" value={vehiculeId} onChange={(e) => choisirVehicule(e.target.value)}>
+                  <option value="">— Véhicule —</option>
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.type} {v.immatriculation}
+                      {v.equipeNom ? ` · ${v.equipeNom}` : ''}
+                    </option>
+                  ))}
+                </Select>
+                <Select aria-label="Matériel" className="w-full" value={materielId} onChange={(e) => choisirMateriel(e.target.value)}>
+                  <option value="">— Matériel —</option>
+                  {materiels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.nom}
+                      {m.code ? ` (${m.code})` : ''} · {m.equipeNom || 'Stock central'}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <Select aria-label="Équipe" className="w-full" value={teamId} onChange={(e) => setTeamId(e.target.value)}>
+                <option value="">— Équipe concernée —</option>
+                {equipes.map((eq) => (
+                  <option key={eq.id} value={eq.id}>
+                    {eq.name}
+                  </option>
+                ))}
+              </Select>
             </div>
           </>
         )}

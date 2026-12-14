@@ -238,7 +238,7 @@ export interface LeaveRecord {
 }
 
 // ─── VÉHICULES (module admin) ─────────────────────────────────────────────────
-export type VehicleStatut = 'active' | 'reserve' | 'maintenance';
+export type VehicleStatut = 'active' | 'reserve' | 'maintenance' | 'hors_service' | 'disparu';
 
 export interface Vehicle {
   id: string;
@@ -253,7 +253,7 @@ export interface Vehicle {
 }
 
 // ─── MATÉRIEL / OUTILLAGE DES ÉQUIPES (module admin) ──────────────────────────
-export type EtatMateriel = 'neuf' | 'bon' | 'a_reparer' | 'hors_service';
+export type EtatMateriel = 'neuf' | 'bon' | 'a_reparer' | 'hors_service' | 'disparu';
 
 export interface Materiel {
   id: string;
@@ -263,6 +263,29 @@ export interface Materiel {
   quantite: number;
   etat: EtatMateriel;
   notes?: string;
+  createdAt?: string;
+}
+
+// ─── TRAÇABILITÉ : incidents véhicule / matériel (panne, hors service, disparition) ──
+export type TypeIncident = 'reparation' | 'hors_service' | 'disparu';
+export type ResolutionIncident = 'repare' | 'retrouve' | 'remplace' | 'abandonne';
+
+export interface EquipementIncident {
+  id: string;
+  vehiculeId: string | null;
+  materielId: string | null;
+  /** équipe qui avait l'équipement au moment de l'incident */
+  teamId: string | null;
+  type: TypeIncident;
+  quantite: number;
+  dateDebut: string; // YYYY-MM-DD
+  /** null tant que l'équipement n'est pas revenu / remplacé */
+  dateFin: string | null;
+  resolution: ResolutionIncident | null;
+  /** coût payé hors caisse (MRU) */
+  cout: number;
+  notes: string;
+  creePar: string;
   createdAt?: string;
 }
 
@@ -353,6 +376,10 @@ export interface CaisseOperation {
   source: string;
   /** auteur du message WhatsApp d'où vient l'opération (« ElAdel ») ; '' sinon */
   emetteur: string;
+  /** traçabilité : véhicule / matériel concerné et équipe qui l'avait (supabase_tracabilite_equipements.sql) */
+  vehiculeId: string | null;
+  materielId: string | null;
+  teamId: string | null;
   createdAt: string;
 }
 

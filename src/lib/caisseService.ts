@@ -41,6 +41,9 @@ function mapOperation(r: any): CaisseOperation {
     note: r.note ?? '',
     source: r.source ?? 'app',
     emetteur: r.emetteur ?? '',
+    vehiculeId: r.vehicule_id ?? null,
+    materielId: r.materiel_id ?? null,
+    teamId: r.team_id ?? null,
     createdAt: r.created_at,
   };
 }
@@ -80,6 +83,8 @@ function mapChargeFixe(r: any): CaisseChargeFixe {
 function dbError(error: { code?: string; message?: string } | null, fallback: string): Error {
   if (error?.code === '23505') return new Error('Ce Trs ID est déjà enregistré : ce transfert existe déjà.');
   if (error?.code === '42P01') return new Error('Le module Caisses n’est pas encore installé (exécuter supabase_caisses_schema.sql).');
+  if (/vehicule_id|materiel_id|team_id/i.test(error?.message ?? ''))
+    return new Error('Le lien véhicule / matériel n’est pas encore installé (exécuter supabase_tracabilite_equipements.sql).');
   return new Error(error?.message || fallback);
 }
 
@@ -141,6 +146,16 @@ export interface NewOperation {
   source?: string;
   /** auteur du message WhatsApp (colonne « emetteur », supabase_caisse_whatsapp.sql) */
   emetteur?: string;
+  /** traçabilité (supabase_tracabilite_equipements.sql) */
+  vehiculeId?: string | null;
+  materielId?: string | null;
+  teamId?: string | null;
+}
+
+/** Colonnes de traçabilité, envoyées seulement si renseignées (base sans la migration : rien ne casse) */
+function colsTracabilite(o: { vehiculeId?: string | null; materielId?: string | null; teamId?: string | null }) {
+  const lie = o.vehiculeId || o.materielId || o.teamId;
+  return lie ? { vehicule_id: o.vehiculeId || null, materiel_id: o.materielId || null, team_id: o.teamId || null } : {};
 }
 
 /** Insère une ou plusieurs opérations en UNE requête : la base envoie alors
@@ -161,6 +176,7 @@ export async function insertOperations(
     trs_id: o.trsId || null,
     note: o.note ?? '',
     statut: o.statut,
+    ...colsTracabilite(o),
     source: o.source ?? 'app',
     // (« auto » pour une charge fixe sans titulaire : pas de demandeur)
     demande_par: /^[0-9a-f-]{36}$/i.test(by.id) ? by.id : null,
@@ -183,7 +199,9 @@ export async function insertOperations(
 
 export async function updateOperation(
   id: string,
-  patch: Partial<Pick<CaisseOperation, 'montant' | 'date' | 'libelle' | 'categorie' | 'chantier' | 'trsId' | 'note' | 'caisseId'>>,
+  patch: Partial<
+    Pick<CaisseOperation, 'montant' | 'date' | 'libelle' | 'categorie' | 'chantier' | 'trsId' | 'note' | 'caisseId' | 'vehiculeId' | 'materielId' | 'teamId'>
+  >,
 ): Promise<void> {
   /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
   const row: Record<string, any> = {};
@@ -195,6 +213,12 @@ export async function updateOperation(
   if (patch.trsId !== undefined) row.trs_id = patch.trsId || null;
   if (patch.note !== undefined) row.note = patch.note;
   if (patch.caisseId !== undefined) row.caisse_id = patch.caisseId;
+  // liens : l'appelant ne les passe que si un lien existe ou existait (base sans migration : rien ne casse)
+  if (patch.vehiculeId !== undefined || patch.materielId !== undefined || patch.teamId !== undefined) {
+    row.vehicule_id = patch.vehiculeId || null;
+    row.materiel_id = patch.materielId || null;
+    row.team_id = patch.teamId || null;
+  }
   const { error } = await supabase.from('caisse_operations').update(row).eq('id', id);
   if (error) throw dbError(error, 'Modification impossible');
 }

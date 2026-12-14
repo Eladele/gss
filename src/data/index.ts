@@ -393,12 +393,14 @@ export const ETAT_MATERIEL_LABELS: Record<string, string> = {
   bon: 'Bon état',
   a_reparer: 'À réparer',
   hors_service: 'Hors service',
+  disparu: 'Disparu',
 };
 export const ETAT_MATERIEL_STYLES: Record<string, string> = {
   neuf: 'bg-blue-100 text-blue-700',
   bon: 'bg-green-100 text-green-700',
   a_reparer: 'bg-amber-100 text-amber-700',
   hors_service: 'bg-red-100 text-red-700',
+  disparu: 'bg-purple-100 text-purple-700',
 };
 
 export const SAMPLE_NOTIFICATIONS: Notification[] = [

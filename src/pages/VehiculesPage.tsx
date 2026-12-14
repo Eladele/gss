@@ -1,17 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '@/store/useAppStore';
-import { Card, CardHeader, Button, Modal, Select, Input, Textarea, EmptyState, StatCard, useToast, BtnEdit, BtnDelete } from '@/components/ui';
-import type { Vehicle, VehicleStatut } from '@/types';
+import { Card, CardHeader, Button, Modal, Select, Input, Textarea, EmptyState, StatCard, useToast, BtnEdit, BtnDelete, BtnAction } from '@/components/ui';
+import type { EquipementIncident, Vehicle, VehicleStatut } from '@/types';
+import { useCaisseStore } from '@/store/useCaisseStore';
+import { useEquipementStore } from '@/store/useEquipementStore';
+import { DepensesParEquipe, HistoriqueModal, IncidentModal, RetourModal, type Cible } from '@/components/equipements/Tracabilite';
+import { INCIDENT_LABELS, dureeJours, frDate, incidentsOuverts, totauxParEquipement } from '@/utils/tracabilite';
+import { mru } from '@/utils/caisse';
+import { History, TriangleAlert, Undo2 } from 'lucide-react';
 
 const STATUT_LABELS: Record<VehicleStatut, string> = {
   active: 'Active',
   reserve: 'Réserve',
   maintenance: 'Maintenance',
+  hors_service: 'Hors service',
+  disparu: 'Disparu',
 };
 const STATUT_STYLES: Record<VehicleStatut, string> = {
   active: 'bg-green-100 text-green-700',
   reserve: 'bg-amber-100 text-amber-700',
   maintenance: 'bg-red-100 text-red-700',
+  hors_service: 'bg-slate-200 text-slate-700',
+  disparu: 'bg-purple-100 text-purple-700',
 };
 const TYPE_ICONS: Record<string, string> = {
   L200: '',
@@ -34,10 +44,19 @@ export default function VehiculesPage() {
   const editVehicle = useAppStore((s) => s.editVehicle);
   const removeVehicle = useAppStore((s) => s.removeVehicle);
   const { showToast } = useToast();
+  const operations = useCaisseStore((s) => s.operations);
+  const incidents = useEquipementStore((s) => s.incidents);
+  const loadIncidents = useEquipementStore((s) => s.load);
 
   useEffect(() => {
     loadVehicles();
+    loadIncidents();
   }, []);
+
+  const [signaler, setSignaler] = useState<Cible | null>(null);
+  const [retour, setRetour] = useState<EquipementIncident | null>(null);
+  const [historique, setHistorique] = useState<Cible | null>(null);
+  const totaux = useMemo(() => totauxParEquipement(operations, incidents), [operations, incidents]);
 
   const [search, setSearch] = useState('');
   const [fStatut, setFStatut] = useState('');
@@ -67,8 +86,10 @@ export default function VehiculesPage() {
       active: vehicles.filter((v) => v.statut === 'active').length,
       reserve: vehicles.filter((v) => v.statut === 'reserve').length,
       maintenance: vehicles.filter((v) => v.statut === 'maintenance').length,
+      horsService: vehicles.filter((v) => v.statut === 'hors_service' || v.statut === 'disparu').length,
+      depenses: vehicles.reduce((s, v) => s + totaux.total(v.id), 0),
     }),
-    [vehicles],
+    [vehicles, totaux],
   );
 
   const openNew = () => {
@@ -82,9 +103,20 @@ export default function VehiculesPage() {
     setModalOpen(true);
   };
 
+  // Panne / hors service / disparu → incident daté ; retour à « active » avec incident ouvert → retour daté
   const changeStatut = (v: Vehicle, statut: VehicleStatut) => {
     if (statut === v.statut) return;
-    editVehicle(v.id, { statut, statutDepuis: new Date().toISOString() });
+    const ouvert = incidentsOuverts(incidents, v.id)[0];
+    if (statut === 'maintenance' || statut === 'hors_service' || statut === 'disparu') {
+      setSignaler({ kind: 'vehicule', item: v });
+      return;
+    }
+    if (ouvert) {
+      setRetour(ouvert);
+      return;
+    }
+    // fiche complète : updateVehicle réécrit aussi équipe et chauffeur
+    editVehicle(v.id, { ...v, statut, statutDepuis: new Date().toISOString() });
   };
 
   const save = async () => {
@@ -114,11 +146,13 @@ export default function VehiculesPage() {
         </Button>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-4">
         <StatCard value={counts.total} label="Total véhicules" icon="" accent="#1565C0" />
         <StatCard value={counts.active} label="Actifs" icon="" accent="#2E7D32" />
         <StatCard value={counts.reserve} label="En réserve" icon="" accent="#E9A93B" />
         <StatCard value={counts.maintenance} label="Maintenance" icon="" accent="#C62828" />
+        <StatCard value={counts.horsService} label="Hors service / disparus" icon="" accent="#6A1B9A" />
+        <StatCard value={mru(counts.depenses)} label="Dépenses (MRU)" icon="" accent="#A1442A" />
       </div>
 
       <Card>
@@ -138,6 +172,8 @@ export default function VehiculesPage() {
               <option value="active">Active</option>
               <option value="reserve">Réserve</option>
               <option value="maintenance">Maintenance</option>
+              <option value="hors_service">Hors service</option>
+              <option value="disparu">Disparu</option>
             </Select>
           </div>
         </CardHeader>
@@ -148,6 +184,7 @@ export default function VehiculesPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 p-5">
             {filtered.map((v) => {
               const driver = employees.find((e) => e.id === v.chauffeurId);
+              const ouvert = incidentsOuverts(incidents, v.id)[0];
               return (
                 <div key={v.id} className="rounded-xl border border-slate-200 overflow-hidden hover:shadow-md transition-shadow bg-white">
                   <div className="p-4">
@@ -163,10 +200,21 @@ export default function VehiculesPage() {
                         {STATUT_LABELS[v.statut]}
                       </span>
                     </div>
-                    {v.statut === 'maintenance' && (
-                      <div className="mb-3 flex items-center gap-1.5 bg-red-50 border border-red-100 rounded-lg px-2.5 py-1.5 text-xs font-bold text-red-700">
-                        {joursDepuis(v.statutDepuis)} jour{joursDepuis(v.statutDepuis) > 1 ? 's' : ''} au garage
+                    {ouvert ? (
+                      <div className="mb-3 flex items-center justify-between gap-2 bg-red-50 border border-red-100 rounded-lg px-2.5 py-1.5 text-xs font-bold text-red-700">
+                        <span>
+                          {INCIDENT_LABELS[ouvert.type]} depuis le {frDate(ouvert.dateDebut)} · {dureeJours(ouvert)} j
+                        </span>
+                        <BtnAction size="xs" ton="emerald" icon={Undo2} className="shrink-0" onClick={() => setRetour(ouvert)}>
+                          Retour
+                        </BtnAction>
                       </div>
+                    ) : (
+                      v.statut === 'maintenance' && (
+                        <div className="mb-3 flex items-center gap-1.5 bg-red-50 border border-red-100 rounded-lg px-2.5 py-1.5 text-xs font-bold text-red-700">
+                          {joursDepuis(v.statutDepuis)} jour{joursDepuis(v.statutDepuis) > 1 ? 's' : ''} au garage
+                        </div>
+                      )
                     )}
                     <div className="mb-3">
                       <label className="text-[10px] font-semibold text-slate-400 block mb-1">Changer le statut</label>
@@ -174,6 +222,8 @@ export default function VehiculesPage() {
                         <option value="active">Active</option>
                         <option value="reserve">Réserve</option>
                         <option value="maintenance">Maintenance</option>
+                        <option value="hors_service">Hors service</option>
+                        <option value="disparu">Disparu</option>
                       </Select>
                     </div>
                     <div className="text-xs text-slate-500 space-y-1 mb-3">
@@ -183,7 +233,24 @@ export default function VehiculesPage() {
                       <p>
                         <span className="text-slate-400">Chauffeur :</span> {driver?.name || '—'}
                       </p>
+                      <p>
+                        <span className="text-slate-400">Dépenses :</span> <b className="tabular-nums">{mru(totaux.total(v.id))} MRU</b>
+                      </p>
                       {v.notes && <p className="text-slate-400 italic">{v.notes}</p>}
+                    </div>
+                    <div className="flex gap-2 mb-2">
+                      <BtnAction ton="slate" icon={History} className="flex-1 py-2" onClick={() => setHistorique({ kind: 'vehicule', item: v })}>
+                        Historique
+                      </BtnAction>
+                      {ouvert ? (
+                        <BtnAction ton="emerald" icon={Undo2} className="flex-1 py-2" onClick={() => setRetour(ouvert)}>
+                          Retour
+                        </BtnAction>
+                      ) : (
+                        <BtnAction ton="amber" icon={TriangleAlert} className="flex-1 py-2" onClick={() => setSignaler({ kind: 'vehicule', item: v })}>
+                          Signaler
+                        </BtnAction>
+                      )}
                     </div>
                     <div className="flex gap-2 pt-2 border-t border-slate-100">
                       <BtnEdit
@@ -204,6 +271,21 @@ export default function VehiculesPage() {
           </div>
         )}
       </Card>
+
+      <DepensesParEquipe />
+
+      {signaler && <IncidentModal key={signaler.item.id} cible={signaler} onClose={() => setSignaler(null)} />}
+      {retour && <RetourModal key={retour.id} incident={retour} onClose={() => setRetour(null)} />}
+      {historique && (
+        <HistoriqueModal
+          cible={{ ...historique, item: vehicles.find((x) => x.id === historique.item.id) ?? historique.item } as Cible}
+          onClose={() => setHistorique(null)}
+          onRetour={(i) => {
+            setHistorique(null);
+            setRetour(i);
+          }}
+        />
+      )}
 
       <Modal
         open={modalOpen}
@@ -240,6 +322,8 @@ export default function VehiculesPage() {
                 <option value="active">Active</option>
                 <option value="reserve">Réserve</option>
                 <option value="maintenance">Maintenance</option>
+                <option value="hors_service">Hors service</option>
+                <option value="disparu">Disparu</option>
               </Select>
             </div>
             <div>
