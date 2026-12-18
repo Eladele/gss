@@ -414,3 +414,26 @@ export function totauxJournal(jours: JourAvancement[]): Omit<JourAvancement, 'id
   for (const j of jours) for (const c of COLONNES_JOURNAL) t[c.cle] += Number(j[c.cle]) || 0;
   return t;
 }
+
+// ─── Nombre de câbles par longueur ───────────────────────────────────────────
+export interface LigneLongueur {
+  longueurM: number | null; // null : longueur de câble non lue
+  nombre: number;
+  totalM: number;
+  poses: number;
+}
+
+/** Câbles d'une nature regroupés par longueur de câble : « distribution 120 m : 21 câbles » */
+export function compterParLongueur(segments: CableSegment[], nature: NatureCable): LigneLongueur[] {
+  const m = new Map<number | null, LigneLongueur>();
+  for (const s of segments) {
+    if (s.nature !== nature) continue;
+    const l = s.cableM ?? null;
+    const x = m.get(l) ?? { longueurM: l, nombre: 0, totalM: 0, poses: 0 };
+    x.nombre++;
+    x.totalM += l ?? 0;
+    if (s.pose) x.poses++;
+    m.set(l, x);
+  }
+  return [...m.values()].sort((a, b) => (a.longueurM ?? Infinity) - (b.longueurM ?? Infinity));
+}

@@ -264,6 +264,43 @@ function ficheDuFgp(fiches: ProgrammeOT[], l: LigneIntervention, toutType = fals
   return meilleure?.o ?? null;
 }
 
+// ─── Nom du client ───────────────────────────────────────────────────────────
+/**
+ * Même client (« Hawa BA » = « hawa ba / 32680759 », « Med Ahmed Salem » = « Mohamed Ahmed Salem ») :
+ * tous les mots du nom le plus court se retrouvent dans l'autre (à une faute près), au moins 2 mots
+ * (un seul mot : noms identiques et assez longs, ex. « CS FISH-SUARL »).
+ */
+export function memeClient(a?: string | null, b?: string | null): boolean {
+  const wa = mots(a ?? '');
+  const wb = mots(b ?? '');
+  if (!wa.length || !wb.length) return false;
+  const [court, long] = wa.length <= wb.length ? [wa, wb] : [wb, wa];
+  if (court.length < 2 && !(wa.length === wb.length && court[0].length >= 5)) return false;
+  return court.every((m) => long.some((x) => motProche(m, x)));
+}
+/** Mots d'un nom de client qui servent à présélectionner les fiches (3 lettres et plus) */
+export const motsClient = (nom: string) => mots(nom).filter((m) => m.length >= 3);
+
+/** Fiche de ce client (n'importe quel FGP, n'importe quel type) la plus proche de la date de
+ *  l'intervention ; null si aucune, ou si deux fiches différentes sont aussi proches (doute) */
+function ficheDuClient(candidates: ProgrammeOT[], l: LigneIntervention): ProgrammeOT | null {
+  if (!l.client) return null;
+  const memes = candidates.filter((o) => memeClient(l.client, o.clientNom));
+  if (!memes.length) return null;
+  const t = l.date ? jourMs(l.date) : NaN;
+  if (Number.isNaN(t)) return null;
+  const dansFenetre = memes
+    .map((o) => ({ o, ...dateFiche(o) }))
+    .filter((x) => t >= x.debut - FENETRE.avant * JOUR && t <= x.fin + FENETRE.apres * JOUR)
+    .map((x) => ({ o: x.o, ecart: Math.abs(t - x.fin) }))
+    .sort((a, b) => a.ecart - b.ecart || (a.o.statut === 'fait' ? -1 : 0) - (b.o.statut === 'fait' ? -1 : 0));
+  if (!dansFenetre.length) return null;
+  // deux lignes différentes du même nom à la même distance : on ne choisit pas au hasard
+  const [p, s] = dansFenetre;
+  if (s && s.ecart === p.ecart && cleFgp(s.o.fgp) !== cleFgp(p.o.fgp)) return null;
+  return p.o;
+}
+
 const natureLib = (n: LigneIntervention['nature']) => (n === 'derangement' ? 'dérangement' : 'installation');
 /** Type de la fiche dans GSS : « DRG (dérangement) », « CPL (installation) » */
 const typeGss = (o: ProgrammeOT) => {
@@ -308,8 +345,25 @@ export function analyser(
   fichesParFgp: Map<string, ProgrammeOT[]>,
   membres: MembreEquipe[],
   alias: AliasTechniciens,
-  opts: { inclureEquipeDifferente?: boolean } = {},
+  opts: {
+    inclureEquipeDifferente?: boolean;
+    /** fiches de la période, pour retrouver une fiche par le nom du client (type différent, FGP introuvable ou illisible) */
+    fichesClients?: ProgrammeOT[];
+  } = {},
 ): Analyse {
+  const clients = opts.fichesClients ?? [];
+  /** État d'une fiche trouvée : à décharger, déjà déchargée, pas faite, autre équipe */
+  const etatFiche = (ot: ProgrammeOT, resolution: Resolution, problemes: string[]): EtatRapprochement => {
+    if (ot.statut !== 'fait') {
+      problemes.push(`Fiche ${ot.statut === 'non_fait' ? '« non faite »' : 'encore « à faire »'} dans GSS${ot.equipe ? ` (équipe ${ot.equipe})` : ''} alors que la décharge existe`);
+      return 'pas_faite';
+    }
+    if (ot.decharge) return 'deja';
+    const connues = resolution.equipes.map((e) => e.toLowerCase());
+    const bonneEquipe = !connues.length || connues.includes(ot.equipe.toLowerCase());
+    return bonneEquipe || opts.inclureEquipeDifferente ? 'a_decharger' : 'equipe_differente';
+  };
+  const parNom = (o: ProgrammeOT, l: LigneIntervention) => `Retrouvée par le nom du client « ${o.clientNom || l.client} » (FGP ${o.fgp} ${typeGss(o)} dans GSS)`;
   const rapprochements: Rapprochement[] = [];
   const techs = new Map<string, { technicien: string; lignes: number; equipesPossibles: Set<string> }>();
   for (const l of lignes) {
@@ -327,38 +381,54 @@ export function analyser(
       continue;
     }
     if (!l.fgps.length) {
-      rapprochements.push({ ...base, fgp: '', ot: null, etat: 'sans_fgp', problemes: [`FGP illisible : « ${l.fgpBrut || 'vide'} »`], aVerifier: true });
+      // FGP illisible : la fiche est cherchée par le nom du client
+      const o = ficheDuClient(clients, l);
+      if (!o) {
+        rapprochements.push({ ...base, fgp: '', ot: null, etat: 'sans_fgp', problemes: [`FGP illisible : « ${l.fgpBrut || 'vide'} »`], aVerifier: true });
+        continue;
+      }
+      const problemes = [`FGP illisible (« ${l.fgpBrut || 'vide'} ») — ${parNom(o, l)}`];
+      const etat = etatFiche(o, resolution, problemes);
+      problemes.push(...problemesTechnicien(l, resolution, o));
+      rapprochements.push({ ...base, fgp: o.fgp, ot: o, etat, problemes, aVerifier: true });
       continue;
     }
     for (const fgp of l.fgps) {
       const fiches = fichesParFgp.get(cleFgp(fgp)) ?? [];
       let ot = ficheDuFgp(fiches, l);
-      let etat: EtatRapprochement;
+      let etat: EtatRapprochement | null = null;
       const problemes: string[] = [];
-      // pas de fiche du même type : une fiche d'un autre type à cette date ? (DRG dans GSS, installation dans le fichier)
-      const autreType = !ot && l.nature ? ficheDuFgp(fiches, l, true) : null;
-      if (autreType) {
-        ot = autreType;
-        etat = 'type_different';
-        problemes.push(`Type différent : « ${l.typeBrut || natureLib(l.nature)} » dans le fichier, ${typeGss(autreType)} dans GSS`);
-      } else if (!ot) {
-        etat = 'introuvable';
-        problemes.push(
-          fiches.length
-            ? `FGP connu dans GSS, mais pas de fiche à cette date (fiches du ${fiches.map((o) => jjCourt(o.dateProgramme)).join(', ')})`
-            : 'Aucune fiche de ce FGP dans GSS',
-        );
-      } else if (ot.statut !== 'fait') {
-        etat = 'pas_faite';
-        problemes.push(`Fiche ${ot.statut === 'non_fait' ? '« non faite »' : 'encore « à faire »'} dans GSS${ot.equipe ? ` (équipe ${ot.equipe})` : ''} alors que la décharge existe`);
-      } else if (ot.decharge) etat = 'deja';
-      else {
-        const connues = resolution.equipes.map((e) => e.toLowerCase());
-        const bonneEquipe = !connues.length || connues.includes(ot.equipe.toLowerCase());
-        etat = bonneEquipe || opts.inclureEquipeDifferente ? 'a_decharger' : 'equipe_differente';
+      if (!ot) {
+        // pas de fiche du même type : une fiche d'un autre type à cette date ? (DRG dans GSS, installation dans le fichier)
+        const autreType = l.nature ? ficheDuFgp(fiches, l, true) : null;
+        const typeDiff = autreType ? `Type différent : « ${l.typeBrut || natureLib(l.nature)} » dans le fichier, ${typeGss(autreType)} dans GSS` : '';
+        if (autreType && memeClient(l.client, autreType.clientNom)) {
+          // même FGP, même client : c'est bien la fiche, le type seul diffère → déchargée
+          ot = autreType;
+          problemes.push(`${typeDiff} — même client « ${autreType.clientNom} »`);
+        } else {
+          // FGP introuvable (ou autre client) : la fiche est cherchée par le nom du client
+          const o = ficheDuClient(clients, l);
+          if (o) {
+            ot = o;
+            problemes.push(`${autreType ? typeDiff : fiches.length ? 'Pas de fiche de ce FGP à cette date' : 'FGP introuvable dans GSS'} — ${parNom(o, l)}`);
+          } else if (autreType) {
+            ot = autreType;
+            etat = 'type_different';
+            problemes.push(`${typeDiff}${l.client ? ` (client « ${l.client} » dans le fichier, « ${autreType.clientNom || '?'} » dans GSS)` : ''}`);
+          } else {
+            etat = 'introuvable';
+            problemes.push(
+              fiches.length
+                ? `FGP connu dans GSS, mais pas de fiche à cette date (fiches du ${fiches.map((o) => jjCourt(o.dateProgramme)).join(', ')})`
+                : `Aucune fiche de ce FGP dans GSS${l.client ? `, ni du client « ${l.client} »` : ''}`,
+            );
+          }
+        }
       }
+      if (ot && !etat) etat = etatFiche(ot, resolution, problemes);
       if (ot && etat !== 'introuvable') problemes.push(...problemesTechnicien(l, resolution, ot));
-      rapprochements.push({ ...base, fgp, ot, etat, problemes, aVerifier: problemes.length > 0 });
+      rapprochements.push({ ...base, fgp, ot, etat: etat ?? 'introuvable', problemes, aVerifier: problemes.length > 0 });
     }
   }
   // une fiche n'est déchargée qu'une fois (plusieurs interventions possibles pour le même FGP)

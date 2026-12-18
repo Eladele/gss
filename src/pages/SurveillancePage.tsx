@@ -25,6 +25,7 @@ import { ReclamationsPanel } from '@/components/programme/Reclamation';
 import { DechargeToggle } from '@/components/programme/DechargeToggle';
 import { ImportDecharges } from '@/components/programme/ImportDecharges';
 import { ETAT_DELAI, POINTS, delaiOT, doublonsCable, estPourPlusTard, fmtPts, fmtPtsSigne, jourCourt, jourOuvreSuivant } from '@/utils/points';
+import { MotifCommentaire } from '@/components/programme/MotifCommentaire';
 import { MOTIF_PENALITE, NATURE_CLASS, NATURE_LABEL, libelleFauxOk, ligneLabel, peutSignalerFauxOk, type MotifFauxOk } from '@/utils/programme';
 import {
   NB_PERIODES,
@@ -949,8 +950,11 @@ export default function SurveillancePage() {
                     <p className="text-[11px] text-slate-500 truncate">
                       {o.statut === 'a_faire'
                         ? `échéance ${jourCourt(d.echeance)} 22 h${d.prioritaire ? ' · prioritaire' : ''}`
-                        : `${o.statut === 'fait' ? 'fait' : 'non fait'} le ${o.traiteLe ? new Date(o.traiteLe).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}${o.motif ? ` · ${o.motif}` : ''}`}
+                        : `${o.statut === 'fait' ? 'fait' : 'non fait'} le ${o.traiteLe ? new Date(o.traiteLe).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}`}
                     </p>
+                    {o.statut !== 'a_faire' && (
+                      <MotifCommentaire motif={o.motif} commentaire={o.commentaire} className={`mt-1 ${o.statut === 'fait' ? 'text-emerald-900' : 'text-red-800'}`} />
+                    )}
                   </div>
                   {o.statut === 'fait' && !o.id.startsWith('h:') && (
                     <span className="shrink-0">

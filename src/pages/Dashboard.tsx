@@ -82,6 +82,9 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
   const [customTo, setCustomTo] = useState(todayStr());
   // « Choisir une date » : statistiques d'un seul jour
   const [jourChoisi, setJourChoisi] = useState(todayStr());
+  // « Du … au … » : plage de dates libre
+  const [plageDu, setPlageDu] = useState(firstOfMonthStr());
+  const [plageAu, setPlageAu] = useState(todayStr());
   const [fEquipe, setFEquipe] = useState('');
   // ville verrouillée pour un superviseur régional (villeScope)
   // superviseur régional : sa ville d'abord, le tableau de bord général reste consultable
@@ -95,8 +98,15 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
   const [pdfEnCours, setPdfEnCours] = useState<'villes' | 'equipes' | 'tlid' | 'tlidExcel' | null>(null);
 
   const period: PeriodFilter = useMemo(
-    () => (preset === 'custom' ? { from: customFrom, to: customTo } : preset === 'date' ? { from: jourChoisi, to: jourChoisi } : presetToRange(preset)),
-    [preset, customFrom, customTo, jourChoisi],
+    () =>
+      preset === 'custom'
+        ? { from: customFrom, to: customTo }
+        : preset === 'date'
+          ? { from: jourChoisi, to: jourChoisi }
+          : preset === 'plage'
+            ? { from: plageDu, to: plageAu }
+            : presetToRange(preset),
+    [preset, customFrom, customTo, jourChoisi, plageDu, plageAu],
   );
   const villeDe = useMemo(() => villesDesEquipes(equipes), [equipes]);
   const equipesFiltrees = useMemo(
@@ -131,6 +141,8 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
         ? "aujourd'hui"
         : preset === 'date'
           ? `le ${fr(jourChoisi)}`
+          : preset === 'plage'
+          ? `du ${fr(plageDu)} au ${fr(plageAu)}`
           : preset === 'semaine'
           ? 'cette semaine'
           : preset === 'mois'
@@ -144,6 +156,8 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
         ? fr(todayStr())
         : preset === 'date'
           ? fr(jourChoisi)
+          : preset === 'plage'
+          ? `du ${fr(plageDu)} au ${fr(plageAu)}`
           : preset === 'semaine'
           ? `semaine du ${fr(period.from ?? todayStr())}`
           : `${MOIS_FR[Number((period.from ?? todayStr()).slice(5, 7)) - 1]} ${(period.from ?? todayStr()).slice(0, 4)}`;
@@ -268,7 +282,35 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
             <option value="semaine">Cette semaine</option>
             <option value="mois">Ce mois</option>
             <option value="custom">Choisir un mois</option>
+            <option value="plage">Du … au …</option>
           </Select>
+          {preset === 'plage' && (
+            <>
+              <label className="flex items-center gap-1 text-xs text-slate-500 min-w-0">
+                Du
+                <input
+                  type="date"
+                  aria-label="Date de début"
+                  value={plageDu}
+                  max={plageAu}
+                  onChange={(e) => e.target.value && setPlageDu(e.target.value)}
+                  className="w-full md:w-auto min-w-0 border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white text-slate-800"
+                />
+              </label>
+              <label className="flex items-center gap-1 text-xs text-slate-500 min-w-0">
+                au
+                <input
+                  type="date"
+                  aria-label="Date de fin"
+                  value={plageAu}
+                  min={plageDu}
+                  max={todayStr()}
+                  onChange={(e) => e.target.value && setPlageAu(e.target.value)}
+                  className="w-full md:w-auto min-w-0 border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white text-slate-800"
+                />
+              </label>
+            </>
+          )}
           {preset === 'date' && (
             <input
               type="date"

@@ -2,11 +2,12 @@
 // garde, tableau Workload, câbles feeder MPO, câbles de chaque Hub Box) ; les captures des Hub Box
 // restent possibles si le PDF n'est pas lisible. Tout est à vérifier avant l'enregistrement.
 import { useMemo, useState } from 'react';
-import { AlertTriangle, FileText, Image as ImageIcon, Plus, RotateCcw, Scissors, Trash2, Wand2 } from 'lucide-react';
+import { AlertTriangle, FileText, Image as ImageIcon, ListOrdered, Plus, RotateCcw, Scissors, Trash2, Wand2 } from 'lucide-react';
 import { Button, Input, Modal, Select, useToast } from '@/components/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { enregistrerDesign } from '@/lib/deploiementService';
 import { lireCapturesHub } from '@/utils/ocrHubBox';
+import { NombreCables } from './NombreCables';
 import { lireDesignPdf } from '@/utils/pdfVecteur';
 import {
   DESIGN_VIDE,
@@ -74,6 +75,7 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
   const [hubOuvert, setHubOuvert] = useState<number | null>(null);
   const [busy, setBusy] = useState('');
   const [image, setImage] = useState<string | null>(null);
+  const [nombreOuvert, setNombreOuvert] = useState(false);
 
   const w = design.workload;
   const setW = (cle: keyof Workload, v: string) => {
@@ -545,7 +547,10 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
             <p className="font-black text-lg">{doutes}</p>
           </div>
         </div>
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" className="sm:mr-auto" icon={<ListOrdered className="w-4 h-4" />} onClick={() => setNombreOuvert(true)} disabled={!tousCables.length}>
+            Nombre de câbles par longueur
+          </Button>
           <Button variant="outline" onClick={onClose}>
             Annuler
           </Button>
@@ -555,6 +560,7 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
         </div>
       </div>
 
+      {nombreOuvert && <NombreCables segments={tousCables} titre={design.site || design.zone || undefined} onClose={() => setNombreOuvert(false)} />}
       {image && (
         <div className="fixed inset-0 z-[60] bg-black/70 flex items-center justify-center p-4" onClick={() => setImage(null)}>
           <img src={image} alt="Capture agrandie" className="max-w-full max-h-full bg-white rounded-lg" />

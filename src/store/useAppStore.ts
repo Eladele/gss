@@ -102,9 +102,11 @@ interface AppState {
       equipe?: string;
       motif?: string;
       dateClt?: string;
+      motifCloture?: string;
+      dateMessage?: string;
     },
   ) => Promise<void>;
-  markNonOK: (id: string, comment: string) => Promise<void>;
+  markNonOK: (id: string, comment: string, extra?: { motifCloture?: string; dateMessage?: string }) => Promise<void>;
   editSituation: (
     id: string,
     details?: {
@@ -113,6 +115,7 @@ interface AppState {
       motif?: string;
       dateClt?: string;
       dateMessage?: string;
+      motifCloture?: string;
     },
   ) => Promise<void>;
   removeSituation: (id: string) => Promise<void>;
@@ -334,6 +337,8 @@ export const useAppStore = create<AppState>()(
                   poteau: details?.poteau ?? sit.poteau,
                   equipe: details?.equipe ?? sit.equipe,
                   motif: details?.motif ?? sit.motif,
+                  motifCloture: details?.motifCloture ?? sit.motifCloture,
+                  ...(details?.dateMessage ? { dateMessage: details.dateMessage, dateRecu: details.dateMessage } : {}),
                   closedBy: closedByName ?? sit.closedBy,
                 }
               : sit,
@@ -344,6 +349,8 @@ export const useAppStore = create<AppState>()(
             poteau: details?.poteau,
             equipe: details?.equipe,
             motif: details?.motif,
+            motifCloture: details?.motifCloture,
+            dateMessage: details?.dateMessage,
             closedById: closedById ?? null,
           });
         } catch (err: unknown) {
@@ -372,6 +379,7 @@ export const useAppStore = create<AppState>()(
                   poteau: details?.poteau ?? sit.poteau,
                   equipe: details?.equipe ?? sit.equipe,
                   motif: details?.motif ?? sit.motif,
+                  motifCloture: details?.motifCloture ?? sit.motifCloture,
                   ...(details?.dateMessage ? { dateMessage: details.dateMessage, dateRecu: details.dateMessage } : {}),
                 }
               : sit,
@@ -382,6 +390,7 @@ export const useAppStore = create<AppState>()(
             poteau: details?.poteau,
             equipe: details?.equipe,
             motif: details?.motif,
+            motifCloture: details?.motifCloture,
             dateMessage: details?.dateMessage,
           });
         } catch (err: unknown) {
@@ -403,18 +412,31 @@ export const useAppStore = create<AppState>()(
         }
       },
 
-      markNonOK: async (id, comment) => {
+      markNonOK: async (id, comment, extra) => {
         const previous = get().situations.find((s) => s.id === id);
         if (!previous) return;
         // Optimistic update
         set((s) => ({
           situations: s.situations.map((sit) =>
-            sit.id === id ? { ...sit, status: 'non_ok', comment, updatedAt: new Date().toISOString() } : sit,
+            sit.id === id
+              ? {
+                  ...sit,
+                  status: 'non_ok',
+                  comment,
+                  motifCloture: extra?.motifCloture ?? sit.motifCloture,
+                  ...(extra?.dateMessage ? { dateMessage: extra.dateMessage, dateRecu: extra.dateMessage } : {}),
+                  updatedAt: new Date().toISOString(),
+                }
+              : sit,
           ),
         }));
         try {
-          await updateSituationStatus(id, 'non_ok', comment, undefined, { closedById: get().user?.id ?? null });
-          get().addNotification('NON OK détecté', `FGP ${previous.fgp} — ${previous.zone} — ${comment}`, 'nok');
+          await updateSituationStatus(id, 'non_ok', comment, undefined, {
+            closedById: get().user?.id ?? null,
+            motifCloture: extra?.motifCloture,
+            dateMessage: extra?.dateMessage,
+          });
+          get().addNotification('NON OK détecté', `FGP ${previous.fgp} — ${previous.zone} — ${[extra?.motifCloture, comment].filter(Boolean).join(' · ')}`, 'nok');
         } catch (err: unknown) {
           set((s) => ({ situations: s.situations.map((sit) => (sit.id === id ? previous : sit)) }));
           get().addNotification('Échec', errMsg(err) || "Le statut n'a pas pu être enregistré", 'nok');

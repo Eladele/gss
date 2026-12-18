@@ -141,6 +141,22 @@ export interface PassageDelai {
   motif: string; // motif « non fait » qui a clos le passage ('' pour le dernier)
 }
 
+/** Au-delà de cet écart entre la date du message et l'envoi à l'équipe, le message est jugé ancien */
+const MESSAGE_ANCIEN_JOURS = 30;
+
+/**
+ * Date de départ du délai officiel (YYYY-MM-DD) : la date du message (calcul Huawei), sauf message
+ * ancien — plus de 30 jours avant l'envoi à l'équipe (ex. OT d'avril 2024 distribué en décembre
+ * 2026) : on part alors du jour de l'envoi à l'équipe.
+ */
+export function dateMessageEffective(s: Pick<Situation, 'dateMessage' | 'dateDepo' | 'envoyeLe'>): string {
+  const msg = (s.dateMessage || s.dateDepo || '').slice(0, 10);
+  const envoi = (s.envoyeLe || '').slice(0, 10);
+  if (!envoi || Number.isNaN(Date.parse(envoi))) return msg;
+  if (!msg || Number.isNaN(Date.parse(msg))) return envoi;
+  return (Date.parse(envoi) - Date.parse(msg)) / 86400000 > MESSAGE_ANCIEN_JOURS ? envoi : msg;
+}
+
 /** Motif « non fait » lié à un poteau (« Besoin poteau », « Besoin 2 poteaux », « Poteau cassé ») */
 const motifPoteau = (motif?: string | null) => !!motif && /poteau/i.test(motif);
 const jourMs = (iso: string) => Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
@@ -198,7 +214,8 @@ export function calcDelai(s: Situation): number {
   // en partant de dateMessage, contre 69% en partant de dateDepo) : c'est
   // dateMessage que Huawei utilise pour calculer son propre délai officiel.
   // dateDepo ne sert de repli que si dateMessage est vraiment absent.
-  const startRaw = s.dateMessage || s.dateDepo;
+  // Message ancien (plus de 30 j avant l'envoi à l'équipe) : départ au jour de l'envoi.
+  const startRaw = dateMessageEffective(s);
   if (!startRaw) return s.delai ?? 0;
   const start = new Date(startRaw).getTime();
   if (Number.isNaN(start)) return s.delai ?? 0;
@@ -792,8 +809,15 @@ export async function exportStatsToExcel(opts: {
   // toutes les lignes. Un NON OK affiche "--" (pas applicable), cohérent avec
   // le badge de la page Situations.
   if (opts.situations) {
+    // motif choisi par l'équipe à la clôture + son commentaire (jamais le texte de l'OT) ;
+    // anciennes clôtures sans motif choisi : le commentaire du NON OK
+    const motifEquipe = (s: Situation) => {
+      const m = (s.motifCloture || (s.status === 'non_ok' ? s.comment : '') || '').trim();
+      const c = (s.comment || '').trim();
+      return [m, c && c !== m ? c : ''].filter(Boolean).join(' — ');
+    };
     const toRow = (s: Situation) => ({
-      'DETE MESSAGE': s.dateMessage || '',
+      'DETE MESSAGE': dateMessageEffective(s),
       TYPE: s.type,
       FGP: s.fgp,
       'Service Destination': s.serviceDestination || '',
@@ -802,7 +826,7 @@ export async function exportStatsToExcel(opts: {
       'DATE MISE EN SERVICE': s.dateClt || '',
       Actions: s.status === 'ok' ? 'ok' : s.status === 'non_ok' ? 'no ok' : s.status,
       status: s.status === 'ok' ? 'ok' : s.status === 'non_ok' ? 'no ok' : s.status,
-      motif: s.motif || 'sans motif',
+      motif: motifEquipe(s) || 'sans motif',
       équipe: s.equipe,
       poteau: s.poteau && s.poteau > 0 ? s.poteau : countPoteaux(s.motif),
       NbreJourDélaisInst: s.dateDepo || s.dateMessage ? calcDelai(s) : '',

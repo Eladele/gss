@@ -1,7 +1,7 @@
 // Décharges importées depuis le fichier Excel des interventions FTTH (surveillance des équipes).
 import { supabase } from './supabase';
 import { fetchFichesParIds } from './programmeService';
-import { cleFgp, type AliasTechniciens } from '@/utils/dechargesImport';
+import { FENETRE, cleFgp, motsClient, type AliasTechniciens } from '@/utils/dechargesImport';
 import type { ProgrammeOT } from '@/types';
 
 const VUE = 'situations_detail';
@@ -32,6 +32,33 @@ export async function fichesParFgp(fgps: string[]): Promise<Map<string, Programm
     out.set(k, [...(out.get(k) ?? []), o]);
   }
   return out;
+}
+
+/**
+ * Fiches OT de la période (clôturées ou remises entre du − 3 j et au + 10 j) dont le nom du client
+ * partage un mot avec un client du fichier : de quoi retrouver une fiche par le nom du client
+ * quand le FGP est introuvable, illisible ou d'un autre type.
+ */
+export async function fichesParClients(clients: string[], du: string, au: string): Promise<ProgrammeOT[]> {
+  const motsFichier = new Set(clients.flatMap(motsClient));
+  if (!motsFichier.size || !du || !au) return [];
+  const jour = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+  const d1 = jour(du, -FENETRE.avant - 1);
+  const d2 = jour(au, FENETRE.apres + 1);
+  const ids: string[] = [];
+  const PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
+      .from(VUE)
+      .select('id, client_nom')
+      .not('numero_ot', 'is', null)
+      .or(`and(traite_le.gte.${d1},traite_le.lte.${d2}),and(assigne_le.gte.${d1},assigne_le.lte.${d2})`)
+      .range(from, from + PAGE - 1);
+    if (error) throw new Error(error.message || 'Recherche des clients impossible');
+    for (const r of data ?? []) if (motsClient(String(r.client_nom ?? '')).some((m) => motsFichier.has(m))) ids.push(r.id as string);
+    if ((data ?? []).length < PAGE) break;
+  }
+  return ids.length ? fetchFichesParIds([...new Set(ids)]) : [];
 }
 
 /** Marque ces fiches faites « Déchargé » (par paquets) ; renvoie le nombre mis à jour */

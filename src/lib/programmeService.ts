@@ -630,10 +630,16 @@ export async function affecterUrgent(
   await redaterRenvoi([id], dateProg, {});
   // et son motif + commentaire « non fait » passent dans l'historique (comme un renvoi normal),
   // pour que l'équipe les voie sur son programme
-  const { data: avant } = await supabase.from(TABLE).select('status').eq('id', id).maybeSingle();
+  const { data: avant } = await supabase.from(TABLE).select('status, numero_ot').eq('id', id).maybeSingle();
   if (avant?.status === 'non_ok') {
     const { error: eR } = await supabase.rpc('redistribuer_fiches', { p_ids: [id], p_team: teamId, p_date: dateProg, p_par: opts.par?.id ?? null });
     if (eR) console.warn('Historique du « non fait » non archivé', eR.message);
+  }
+  // situation sans n° d'OT (import Excel) : sans numéro elle n'apparaît dans aucun programme d'équipe
+  if (avant && !avant.numero_ot) {
+    const { data: l } = await supabase.from(VUE).select('fgp').eq('id', id).maybeSingle();
+    const heure = now.slice(11, 16).replace(':', '');
+    patch.numero_ot = `URG-${dateProg.replace(/-/g, '')}${heure}-${l?.fgp || id.slice(0, 8)}`;
   }
   const { error } = await supabase.from(TABLE).update(patch).eq('id', id);
   if (error) throw dbError(error, 'Affectation urgente impossible');

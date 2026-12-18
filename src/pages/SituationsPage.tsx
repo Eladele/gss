@@ -4,7 +4,7 @@ import { fetchHistoriqueClotures, type ClotureArchivee } from '@/lib/programmeSe
 import { useAppStore } from '@/store/useAppStore';
 import { usePerimetre } from '@/hooks/usePerimetre';
 import { getEquipeColor } from '@/utils';
-import { calcDelai, isHorsDelai, passagesDelai, countPoteaux, MERGED_TYPES, addSheetFromObjects, downloadWorkbookBuffer } from '@/utils/stats';
+import { calcDelai, dateMessageEffective, isHorsDelai, passagesDelai, countPoteaux, MERGED_TYPES, addSheetFromObjects, downloadWorkbookBuffer } from '@/utils/stats';
 import ExcelJS from 'exceljs';
 import {
   Card,
@@ -23,9 +23,11 @@ import {
   BtnEdit,
   BtnDelete,
 } from '@/components/ui';
-import type { OKSheetValues } from '@/components/ui';
+import type { NOKExtra, OKSheetValues } from '@/components/ui';
+import { MOTIFS_FAIT, motifsNonFaitPour } from '@/utils/programme';
 import { useToast } from '@/components/ui';
 import { errMsg } from '@/utils';
+import { MotifCommentaire } from '@/components/programme/MotifCommentaire';
 
 // Colonnes du tableau (grand écran) : vue « en cours » et vue complète. L'utilisateur choisit
 // celles qui s'affichent et leur ordre (mémorisé dans ce navigateur).
@@ -39,6 +41,7 @@ const COLS_TOUTES = [
   'Date Dépôt',
   'Date Mise en Service',
   'Motif équipe',
+  'Commentaire',
   'Poteau',
   'Équipe',
   'Délai',
@@ -104,6 +107,9 @@ export default function SituationsPage() {
   // Anciennes clôtures sans motif choisi : le commentaire du NON OK.
   const motifEquipe = (s: { motifCloture?: string; status: string; comment: string }) =>
     s.motifCloture || (s.status === 'non_ok' ? s.comment : '') || '';
+  // Commentaire de l'équipe (ex. « CST TZ3Z04 1411/1 ») : vide s'il sert déjà de motif
+  const commentaireEquipe = (s: { motifCloture?: string; status: string; comment: string }) =>
+    s.comment && s.comment.trim() !== motifEquipe(s).trim() ? s.comment : '';
   // Lecture seule pour le rôle "consultation" (partenaire externe, ex: Moov Mauritel) —
   // aucune action possible (OK, NOK, Modifier, Supprimer, Créer un FGP), même si la
   // page reste visible.
@@ -120,7 +126,12 @@ export default function SituationsPage() {
   const [nokFgp, setNokFgp] = useState('');
   const [nokId, setNokId] = useState('');
   const [nokInitialComment, setNokInitialComment] = useState('');
+  const [nokInitialMotif, setNokInitialMotif] = useState('');
+  const [nokDateMessage, setNokDateMessage] = useState('');
+  const [nokMotifs, setNokMotifs] = useState<string[]>([]);
   const [nokOpen, setNokOpen] = useState(false);
+  // motifs proposés dans OK / NON OK : les mêmes que les équipes dans le Programme (Paramètres)
+  const [okMotifs, setOkMotifs] = useState<string[]>([]);
 
   const [okOpen, setOkOpen] = useState(false);
   const [okId, setOkId] = useState('');
@@ -198,12 +209,13 @@ export default function SituationsPage() {
   const SORT_GETTERS: Record<string, (s: (typeof situations)[number]) => string | number> = {
     FGP: (s) => s.fgp,
     Type: (s) => s.type,
-    'Date Message': (s) => s.dateMessage || '',
+    'Date Message': (s) => dateMessageEffective(s),
     'Service Dest.': (s) => s.serviceDestination || '',
     Zone: (s) => s.zone || '',
     'Date Dépôt': (s) => s.dateDepo || '',
     'Date Mise en Service': (s) => s.dateClt || '',
     'Motif équipe': (s) => motifEquipe(s),
+    Commentaire: (s) => commentaireEquipe(s),
     Poteau: (s) => (s.poteau && s.poteau > 0 ? s.poteau : countPoteaux(s.motif)),
     Équipe: (s) => s.equipe || '',
     Délai: (s) => (s.dateDepo || s.dateMessage ? calcDelai(s) : -1),
@@ -364,6 +376,13 @@ export default function SituationsPage() {
   const editSituation = useAppStore((s) => s.editSituation);
   const removeSituation = useAppStore((s) => s.removeSituation);
 
+  const natureDe = (s: (typeof situations)[number]) => s.nature ?? (s.type === 'DRG' ? 'derangement' : 'installation');
+  /** motifs « fait » des équipes : installation → seulement « Installé par quelqu'un », dérangement → les causes */
+  const motifsFaitPour = (s: (typeof situations)[number]) =>
+    MOTIFS_FAIT.filter((m) => (natureDe(s) === 'installation') === m.label.includes('quelqu')).map((m) => m.label);
+  const motifsNonFait = (s: (typeof situations)[number]) => motifsNonFaitPour(natureDe(s)).map((m) => m.label);
+  const dateMessageDe = (s: (typeof situations)[number]) => (s.dateMessage || s.dateRecu || s.dateDepo || '').slice(0, 10);
+
   const openOkSheet = (s: (typeof situations)[number]) => {
     const sc = scanByFgp.get(normalizeKey(s.fgp));
     const defaultPoteau = s.poteau && s.poteau > 0 ? s.poteau : countPoteaux(s.motif);
@@ -371,11 +390,15 @@ export default function SituationsPage() {
     setOkMode('close');
     setOkId(s.id);
     setOkFgp(s.fgp);
+    setOkMotifs(motifsFaitPour(s));
     setOkInitialValues({
       poteau: defaultPoteau || 0,
       equipe: s.equipe || '',
       motif: s.motif || '',
+      // ancien motif « non fait » : pas repris pour un OK
+      motifCloture: s.status === 'ok' ? (s.motifCloture ?? '') : '',
       dateClt: s.dateClt || today,
+      dateMessage: dateMessageDe(s),
       rxDbm: sc?.rxPower ?? '',
       rangingM: sc?.ranging ?? '',
       scanStatut: sc?.result ?? 'NON SCANE',
@@ -392,12 +415,15 @@ export default function SituationsPage() {
     setOkMode('edit');
     setOkId(s.id);
     setOkFgp(s.fgp);
+    // NON OK modifié : ce sont les motifs « non fait » qui sont proposés
+    setOkMotifs(s.status === 'non_ok' ? motifsNonFait(s) : motifsFaitPour(s));
     setOkInitialValues({
       poteau: defaultPoteau || 0,
       equipe: s.equipe || '',
       motif: s.motif || '',
+      motifCloture: s.motifCloture ?? '',
       dateClt: s.dateClt || '',
-      dateMessage: (s.dateMessage || s.dateRecu || s.dateDepo || '').slice(0, 10),
+      dateMessage: dateMessageDe(s),
       rxDbm: sc?.rxPower ?? '',
       rangingM: sc?.ranging ?? '',
       scanStatut: sc?.result ?? 'NON SCANE',
@@ -407,17 +433,19 @@ export default function SituationsPage() {
   };
 
   const handleOkConfirm = async (values: OKSheetValues) => {
+    // date du message envoyée seulement si elle a été changée
+    const dateChangee = values.dateMessage && values.dateMessage !== okInitialValues.dateMessage;
     const payload = {
       poteau: values.poteau,
       equipe: values.equipe,
       motif: values.motif,
+      motifCloture: (values.motifCloture ?? '').trim(),
       dateClt: values.dateClt,
+      ...(dateChangee ? { dateMessage: values.dateMessage } : {}),
     };
     try {
       if (okMode === 'edit') {
-        // date du message envoyée seulement si elle a été changée
-        const dateChangee = values.dateMessage && values.dateMessage !== okInitialValues.dateMessage;
-        await editSituation(okId, { ...payload, ...(dateChangee ? { dateMessage: values.dateMessage } : {}) });
+        await editSituation(okId, payload);
         setOkOpen(false);
         showToast(`FGP ${okFgp} modifié `, 'success');
       } else {
@@ -439,15 +467,18 @@ export default function SituationsPage() {
       showToast('Échec — ' + errMsg(err), 'error');
     }
   };
-  const handleMarkNOK = (id: string, fgp: string, existingComment = '') => {
-    setNokId(id);
-    setNokFgp(fgp);
-    setNokInitialComment(existingComment);
+  const handleMarkNOK = (s: (typeof situations)[number]) => {
+    setNokId(s.id);
+    setNokFgp(s.fgp);
+    setNokInitialComment('');
+    setNokInitialMotif('');
+    setNokDateMessage(dateMessageDe(s));
+    setNokMotifs(motifsNonFait(s));
     setNokOpen(true);
   };
-  const handleNOKConfirm = async (comment: string) => {
+  const handleNOKConfirm = async (comment: string, extra: NOKExtra) => {
     try {
-      await markNonOK(nokId, comment);
+      await markNonOK(nokId, comment, extra);
       setNokOpen(false);
       showToast(`FGP ${nokFgp} — NON OK enregistré`, 'warning');
     } catch (err: unknown) {
@@ -603,7 +634,7 @@ export default function SituationsPage() {
         return {
           FGP: s.fgp,
           Type: s.type,
-          'Date Message': s.dateMessage || '',
+          'Date Message': dateMessageEffective(s),
           'Service Dest.': s.serviceDestination || '',
           Zone: s.zone,
           'Date Dépôt': s.dateDepo || '',
@@ -643,7 +674,7 @@ export default function SituationsPage() {
         )}
         {s.status !== 'non_ok' && (
           <button
-            onClick={() => handleMarkNOK(s.id, s.fgp, '')}
+            onClick={() => handleMarkNOK(s)}
             title="Marquer NON OK"
             className="px-3 py-2 text-xs font-bold rounded-lg transition-colors active:scale-95 bg-red-100 hover:bg-red-600 hover:text-white text-red-700"
           >
@@ -671,20 +702,32 @@ export default function SituationsPage() {
   const CELLULES: Record<string, { cls?: string; rendu: (s: Sit, sc: Sc) => ReactNode }> = {
     FGP: { cls: 'px-3 py-3 font-bold text-slate-800', rendu: (s) => s.fgp },
     Type: { rendu: (s) => <TypeBadge type={s.type} /> },
-    'Date Message': { cls: 'px-3 py-3 text-xs text-slate-400 whitespace-nowrap', rendu: (s) => s.dateMessage || '—' },
+    'Date Message': { cls: 'px-3 py-3 text-xs text-slate-400 whitespace-nowrap', rendu: (s) => {
+        // message ancien (plus de 30 j avant l'envoi à l'équipe) : date d'envoi, celle du délai
+        const eff = dateMessageEffective(s);
+        return eff && s.dateMessage && eff !== s.dateMessage ? <span title={`Message du ${s.dateMessage} — envoyé à l'équipe le ${eff}`}>{eff} <span className="text-amber-600">(envoi)</span></span> : s.dateMessage || '—';
+      } },
     'Service Dest.': { cls: 'px-3 py-3 text-xs text-slate-400', rendu: (s) => s.serviceDestination || '—' },
     Zone: { rendu: (s) => <ZoneChip zone={s.zone} /> },
     'Date Dépôt': { cls: 'px-3 py-3 text-xs text-slate-400 whitespace-nowrap', rendu: (s) => s.dateDepo || '—' },
     'Date Mise en Service': { cls: 'px-3 py-3 text-xs text-slate-400 whitespace-nowrap', rendu: (s) => s.dateClt || '—' },
     'Motif équipe': {
-      cls: 'px-3 py-3 text-xs max-w-48 truncate',
+      cls: 'px-3 py-3 text-xs max-w-52',
       rendu: (s) =>
         motifEquipe(s) ? (
-          <span
-            className={s.status === 'non_ok' ? 'text-red-600 font-medium' : 'text-slate-600'}
-            title={[motifEquipe(s), s.comment && s.comment !== motifEquipe(s) ? s.comment : ''].filter(Boolean).join(' — ')}
-          >
+          <span className={`line-clamp-2 ${s.status === 'non_ok' ? 'text-red-600 font-medium' : 'text-slate-600'}`} title={motifEquipe(s)}>
             {motifEquipe(s)}
+          </span>
+        ) : (
+          <span className="text-slate-300">—</span>
+        ),
+    },
+    Commentaire: {
+      cls: 'px-3 py-3 text-xs max-w-56',
+      rendu: (s) =>
+        commentaireEquipe(s) ? (
+          <span className="line-clamp-2 text-slate-700 font-medium" title={commentaireEquipe(s)}>
+            {commentaireEquipe(s)}
           </span>
         ) : (
           <span className="text-slate-300">—</span>
@@ -953,10 +996,11 @@ export default function SituationsPage() {
                         </div>
                       )}
                       {motif && (
-                        <p className={`text-xs rounded-lg px-2.5 py-1.5 ${s.status === 'non_ok' ? 'bg-red-50 text-red-700' : 'bg-slate-50 text-slate-600'}`}>
-                          <span className="font-semibold">Motif : </span>
-                          {motif}
-                        </p>
+                        <MotifCommentaire
+                          motif={motif}
+                          commentaire={s.comment}
+                          className={`rounded-lg px-2.5 py-1.5 ${s.status === 'non_ok' ? 'bg-red-50 text-red-700' : 'bg-slate-50 text-slate-600'}`}
+                        />
                       )}
                       {(historiques.get(s.id)?.length ?? 0) > 0 && <div>{boutonHistorique(s)}</div>}
                       <div className="pt-0.5">{actions(s)}</div>
@@ -1088,9 +1132,8 @@ export default function SituationsPage() {
                       <span className={h.statut === 'non_ok' ? 'text-red-600 font-semibold' : 'text-green-700 font-semibold'}>
                         {h.statut === 'non_ok' ? 'non faite' : 'faite'}
                       </span>
-                      {h.motif && <span className="text-slate-700"> · {h.motif}</span>}
                     </div>
-                    {h.commentaire && <p className="text-xs text-slate-500 whitespace-pre-line">{h.commentaire}</p>}
+                    <MotifCommentaire motif={h.motif} commentaire={h.commentaire} className="text-slate-700" />
                     <div className="text-xs text-violet-700 mt-0.5">
                       ↻ renvoyée le {dt(h.renvoyeLe)}
                       {h.renvoyeParNom ? ` par ${h.renvoyeParNom}` : ''}
@@ -1104,9 +1147,10 @@ export default function SituationsPage() {
                     <div className="text-sm flex items-center gap-2 flex-wrap">
                       <b className="text-slate-800">{fiche.equipe || '—'}</b>
                       <StatusBadge status={fiche.status} />
-                      {motifEquipe(fiche) && <span className="text-slate-700">· {motifEquipe(fiche)}</span>}
+
                       {fiche.closedBy && <span className="text-xs text-slate-400">par {fiche.closedBy}</span>}
                     </div>
+                    <MotifCommentaire motif={motifEquipe(fiche)} commentaire={fiche.comment} className="text-slate-700" />
                   </li>
                 )}
               </ol>
@@ -1374,6 +1418,9 @@ export default function SituationsPage() {
         open={nokOpen}
         fgp={nokFgp}
         initialComment={nokInitialComment}
+        motifs={nokMotifs}
+        initialMotif={nokInitialMotif}
+        initialDateMessage={nokDateMessage}
         onClose={() => setNokOpen(false)}
         onConfirm={handleNOKConfirm}
       />
@@ -1384,6 +1431,7 @@ export default function SituationsPage() {
         fgp={okFgp}
         initialValues={okInitialValues}
         equipesOptions={equipes}
+        motifs={okMotifs}
         mode={okMode}
         onClose={() => setOkOpen(false)}
         onConfirm={handleOkConfirm}

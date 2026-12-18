@@ -189,7 +189,7 @@ export default function MaterielsPage() {
         <StatCard value={counts.equipes} label="Dans les équipes" icon="" accent="#2E7D32" />
         <StatCard value={counts.aReparer} label="À réparer" icon="" accent="#E9A93B" />
         <StatCard value={counts.horsService} label="Hors service / disparus" icon="" accent="#C62828" />
-        <StatCard value={mru(counts.depenses)} label="Dépenses (MRU)" icon="" accent="#6A1B9A" />
+        <StatCard value={mru(counts.depenses)} label="Dépenses (MRU)" icon="" accent="#37474F" />
       </div>
 
       <div className="inline-flex flex-wrap gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">

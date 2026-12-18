@@ -8,6 +8,7 @@ import {
   enregistrerDernierImport,
   fetchAliasTechniciens,
   fetchDernierImportDecharges,
+  fichesParClients,
   fichesParFgp,
   marquerDecharges,
   type DernierImportDecharges,
@@ -33,9 +34,9 @@ const ETATS: { id: Onglet; label: string; cls: string; aide: string }[] = [
   { id: 'a_decharger', label: 'À décharger', cls: 'bg-violet-50 text-violet-800 border-violet-200', aide: 'Fiche faite sans décharge : passera « Déchargé »' },
   { id: 'deja', label: 'Déjà déchargées', cls: 'bg-slate-50 text-slate-700 border-slate-200', aide: 'Rien à faire' },
   { id: 'equipe_differente', label: 'Autre équipe', cls: 'bg-amber-50 text-amber-800 border-amber-300', aide: 'Le technicien n’est pas de l’équipe de la fiche' },
-  { id: 'type_different', label: 'Type différent', cls: 'bg-rose-50 text-rose-800 border-rose-200', aide: 'Le FGP est dans GSS avec un autre type (ex. DRG dans GSS, installation dans le fichier) : non déchargée' },
+  { id: 'type_different', label: 'Type différent', cls: 'bg-rose-50 text-rose-800 border-rose-200', aide: 'Le FGP est dans GSS avec un autre type et un autre nom de client : non déchargée (même client : déchargée)' },
   { id: 'pas_faite', label: 'Pas faites dans GSS', cls: 'bg-red-50 text-red-800 border-red-200', aide: 'Décharge reçue mais la fiche n’est pas clôturée « fait »' },
-  { id: 'introuvable', label: 'FGP introuvables', cls: 'bg-orange-50 text-orange-800 border-orange-200', aide: 'Aucune fiche de ce FGP à cette date' },
+  { id: 'introuvable', label: 'FGP introuvables', cls: 'bg-orange-50 text-orange-800 border-orange-200', aide: 'Aucune fiche de ce FGP à cette date, ni de ce nom de client' },
   { id: 'sans_fgp', label: 'Sans FGP', cls: 'bg-slate-50 text-slate-600 border-slate-200', aide: 'FGP illisible dans le fichier' },
   { id: 'ignoree', label: 'Brouillon / rejetée', cls: 'bg-slate-50 text-slate-500 border-slate-200', aide: 'Intervention non soumise : ignorée' },
 ];
@@ -79,6 +80,8 @@ export function ImportDecharges({
   const [lignes, setLignes] = useState<LigneIntervention[]>([]);
   const [portee, setPortee] = useState<Portee>('recent');
   const [fiches, setFiches] = useState<Map<string, ProgrammeOT[]> | null>(null);
+  // fiches de la période retrouvables par le nom du client (FGP introuvable, illisible ou d'un autre type)
+  const [fichesClients, setFichesClients] = useState<ProgrammeOT[]>([]);
   const [alias, setAlias] = useState<AliasTechniciens>({});
   const [choix, setChoix] = useState<AliasTechniciens>({});
   const [autreEquipe, setAutreEquipe] = useState(false);
@@ -99,6 +102,7 @@ export function ImportDecharges({
     setFichier('');
     setLignes([]);
     setFiches(null);
+    setFichesClients([]);
     setChoix({});
     setErreur('');
     setOnglet('a_decharger');
@@ -117,13 +121,23 @@ export function ImportDecharges({
     const n = ++demande.current;
     const r = retenir(ls, p);
     setFiches(null);
+    setFichesClients([]);
     if (!r.length) return;
     setBusy('Recherche des fiches dans GSS…');
     try {
       const m = await fichesParFgp(r.flatMap((l) => l.fgps));
       if (n !== demande.current) return;
+      setBusy('Recherche par nom du client…');
+      const dates = r.map((l) => l.date).filter(Boolean).sort();
+      const parClient = await fichesParClients(
+        r.map((l) => l.client),
+        dates[0] ?? '',
+        dates[dates.length - 1] ?? '',
+      );
+      if (n !== demande.current) return;
       const filtre = new Map<string, ProgrammeOT[]>();
       m.forEach((l, k) => filtre.set(k, l.filter(ficheOk)));
+      setFichesClients(parClient.filter(ficheOk));
       setFiches(filtre);
     } catch (e) {
       if (n === demande.current) setErreur(errMsg(e));
@@ -133,8 +147,8 @@ export function ImportDecharges({
   };
 
   const analyse = useMemo(
-    () => (fiches ? analyser(retenues, fiches, membres, { ...alias, ...choix }, { inclureEquipeDifferente: autreEquipe }) : null),
-    [fiches, retenues, membres, alias, choix, autreEquipe],
+    () => (fiches ? analyser(retenues, fiches, membres, { ...alias, ...choix }, { inclureEquipeDifferente: autreEquipe, fichesClients }) : null),
+    [fiches, fichesClients, retenues, membres, alias, choix, autreEquipe],
   );
 
   const lire = async (f: File) => {

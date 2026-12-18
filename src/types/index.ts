@@ -64,6 +64,7 @@ export interface Situation {
   // Fiche du programme (distribuée par OT) : de quoi calculer le délai de l'équipe (échéance 22 h)
   numeroOt?: string;
   assigneLe?: string | null; // remise à l'équipe
+  envoyeLe?: string | null; // remise réelle à l'équipe (assigne_le seul, sans repli sur created_at)
   dateProgramme?: string | null;
   dateRecu?: string | null; // « OT reçu le »
   traiteLe?: string | null; // clôture par l'équipe

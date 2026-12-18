@@ -145,10 +145,12 @@ export const motifAvecCst = (motif: string, cst: boolean, nouveauDis?: string) =
   return motif ? `${motif}${SEP_CST}${c}` : c;
 };
 /** Motif sans la partie CST (pour le calcul des points) */
-export const motifSansCst = (motif: string) => motif.replace(/^\s*CST\b.*$/i, '').replace(/\s*\+\s*CST\b.*$/i, '').trim();
+export const motifSansCst = (motif: string) => motif.replace(/(?:^|[\s+,;.-])CST\b.*$/i, '').replace(/[\s,;.+-]+$/, '').trim();
 /** Nouveau DIS écrit dans un motif CST (« Besoin poteau + CST CA1Z042611/1-4 » → CA1Z042611/1-4) ; null sinon */
 export const disDuMotifCst = (motif?: string | null): string | null => {
-  const m = /\bCST\s+([A-Z]{2}\d[A-Z]\d{2}\d{3,5}\/[12](?:-\d{1,2})?)/i.exec((motif ?? '').replace(/\s*\/\s*/g, '/').replace(/\s*-\s*/g, '-'));
+  // « CP1Z01 2822/2 » : l'espace entre la zone et le numéro est retiré (motifs écrits à la main)
+  const t = (motif ?? '').replace(/\s*\/\s*/g, '/').replace(/\s*-\s*/g, '-').replace(/\b([A-Z]{2}\d[A-Z]\d{2})\s+(\d{3,5}\/)/gi, '$1$2');
+  const m = /\bCST\s+([A-Z]{2}\d[A-Z]\d{2}\d{3,5}\/[12](?:-\d{1,2})?)/i.exec(t);
   return m ? m[1].toUpperCase() : null;
 };
 

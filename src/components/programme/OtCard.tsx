@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Cable, Check, ClipboardCopy, Copy, Flame, MapPin, Phone, RotateCcw, X } from 'lucide-react';
 import type { ProgrammeOT } from '@/types';
 import { NATURE_CLASS, NATURE_LABEL, STATUT_OT, TYPE_OT_LABEL, applicationIdFiche, estOtAns, fmtTel, hubDe, hubLabel, ligneLabel } from '@/utils/programme';
+import { MotifCommentaire } from '@/components/programme/MotifCommentaire';
 import { AjoutContact } from '@/components/programme/AjoutContact';
 import { TypeBadge } from '@/components/ui';
 import { ETAT_DELAI, POINTS, delaiOT, fmtPts, jourCourt, motPoint, ptsTexte } from '@/utils/points';
@@ -348,13 +349,7 @@ export function ClotureResume({ ot }: { ot: ProgrammeOT }) {
     );
   return (
     <div className={`rounded-md px-2 py-1.5 space-y-1 text-xs ${fait ? 'bg-emerald-50/60 text-emerald-900' : 'bg-red-50 text-red-800'}`}>
-      {(ot.motif || ot.commentaire) && (
-        <p>
-          {ot.motif && <b>{ot.motif}</b>}
-          {ot.motif && ot.commentaire ? ' · ' : ''}
-          {ot.commentaire}
-        </p>
-      )}
+      <MotifCommentaire motif={ot.motif} commentaire={ot.commentaire} />
       {(fait || ot.poteaux > 0) && (
         <div className="flex flex-wrap gap-1">
           {fait && pill(ot.decharge, 'Décharge')}

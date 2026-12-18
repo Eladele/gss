@@ -4,7 +4,7 @@ import { countPoteaux, inPeriod, MERGED_TYPES, type PeriodFilter } from '@/utils
 import { delaiOT, doublonsCable } from '@/utils/points';
 
 export type NatureFilter = 'all' | SituationNature;
-export type PeriodPreset = 'tout' | 'jour' | 'date' | 'semaine' | 'mois' | 'custom';
+export type PeriodPreset = 'tout' | 'jour' | 'date' | 'semaine' | 'mois' | 'custom' | 'plage';
 
 export const MOIS_FR = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
 // 2025 à l'année en cours + 1

@@ -269,44 +269,140 @@ export function Modal({
   );
 }
 
+// ─── Choix du motif (mêmes motifs que les équipes dans le Programme) ─────────
+const AUTRE_MOTIF = 'Autre';
+function ChoixMotif({ motifs, value, onChange, tone }: { motifs: string[]; value: string; onChange: (v: string) => void; tone: 'ok' | 'nok' }) {
+  // motif hors liste (ancienne clôture, saisi à la main) : bouton « Autre » avec le texte
+  const [autre, setAutre] = useState(() => !!value && !motifs.includes(value));
+  const actif = tone === 'ok' ? 'bg-green-700 border-green-700 text-white' : 'bg-red-700 border-red-700 text-white';
+  return (
+    <div>
+      <div className="flex flex-wrap gap-1.5">
+        {[...motifs, AUTRE_MOTIF].map((m) => {
+          const choisi = m === AUTRE_MOTIF ? autre : !autre && value === m;
+          return (
+            <button
+              key={m}
+              type="button"
+              onClick={() => {
+                if (m === AUTRE_MOTIF) {
+                  setAutre(!autre);
+                  onChange('');
+                } else {
+                  setAutre(false);
+                  onChange(choisi ? '' : m);
+                }
+              }}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition ${choisi ? actif : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+            >
+              {m}
+            </button>
+          );
+        })}
+      </div>
+      {autre && (
+        <input
+          autoFocus
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="Précisez le motif (ex. Fausse étude)"
+          className="mt-2 w-full border border-slate-200 rounded-lg p-2.5 text-sm bg-slate-50 focus:outline-none focus:border-blue-500"
+        />
+      )}
+    </div>
+  );
+}
+
+function ChampDate({ label, aide, value, onChange }: { label: string; aide?: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <div>
+      <label className="text-xs font-semibold text-slate-500 block mb-1">{label}</label>
+      <input
+        type="date"
+        className="w-full border border-slate-200 rounded-lg p-2.5 text-sm bg-slate-50 focus:outline-none focus:border-blue-500"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {aide && <p className="text-[11px] text-slate-400 mt-1">{aide}</p>}
+    </div>
+  );
+}
+
 // ─── NOKSheet (mobile bottom sheet) ──────────────────────────────────────────
+export interface NOKExtra {
+  motifCloture?: string;
+  dateMessage?: string;
+}
 export function NOKSheet({
   open,
   fgp,
   initialComment = '',
+  motifs,
+  initialMotif = '',
+  initialDateMessage,
   onClose,
   onConfirm,
 }: {
   open: boolean;
   fgp: string;
   initialComment?: string;
+  /** motifs « non fait » des équipes : proposés en boutons (sinon commentaire seul, comme avant) */
+  motifs?: string[];
+  initialMotif?: string;
+  /** date du message (« OT reçu le ») : champ affiché si fourni */
+  initialDateMessage?: string;
   onClose: () => void;
-  onConfirm: (comment: string) => void;
+  onConfirm: (comment: string, extra: NOKExtra) => void;
 }) {
   const [comment, setComment] = useState(open ? initialComment : '');
-  // à l'ouverture (ou si le commentaire initial change) : on repart du commentaire initial
-  const [prec, setPrec] = useState({ open, initialComment });
-  if (open !== prec.open || initialComment !== prec.initialComment) {
-    setPrec({ open, initialComment });
-    if (open) setComment(initialComment);
+  const [motif, setMotif] = useState(open ? initialMotif : '');
+  const [dateMessage, setDateMessage] = useState(open ? (initialDateMessage ?? '') : '');
+  // à l'ouverture (ou si les valeurs initiales changent) : on repart des valeurs initiales
+  const [prec, setPrec] = useState({ open, initialComment, initialMotif, initialDateMessage });
+  if (open !== prec.open || initialComment !== prec.initialComment || initialMotif !== prec.initialMotif || initialDateMessage !== prec.initialDateMessage) {
+    setPrec({ open, initialComment, initialMotif, initialDateMessage });
+    if (open) {
+      setComment(initialComment);
+      setMotif(initialMotif);
+      setDateMessage(initialDateMessage ?? '');
+    }
   }
-  const valid = comment.trim().length >= 3;
+  const avecMotifs = !!motifs?.length;
+  // avec la liste : un motif choisi suffit ; sans liste : commentaire obligatoire comme avant
+  const valid = avecMotifs ? motif.trim().length >= 2 || comment.trim().length >= 3 : comment.trim().length >= 3;
   if (!open) return null;
+  const modif = !!(initialComment || initialMotif);
   return (
     <>
       <div className="fixed inset-0 z-40 bg-black/50" onClick={onClose} />
-      <div className="fixed bottom-0 left-0 right-0 z-50 bg-white rounded-t-2xl p-6 shadow-2xl animate-slide-up">
+      <div className="fixed bottom-0 left-0 right-0 z-50 bg-white rounded-t-2xl p-6 shadow-2xl animate-slide-up max-h-[90vh] overflow-y-auto">
         <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mb-4" />
-        <p className="font-bold text-red-700 text-lg mb-1">{initialComment ? 'Modifier le commentaire — ' : 'NON OK — '}FGP {fgp}</p>
-        <p className="text-xs text-slate-500 mb-3">Commentaire obligatoire (motif de non-résolution)</p>
-        <textarea
-          className="w-full border border-slate-200 rounded-lg p-3 text-sm resize-none focus:outline-none focus:border-blue-500 bg-slate-50"
-          rows={5}
-          value={comment}
-          onChange={(e) => setComment(e.target.value)}
-          placeholder="Ex: Pas de signal fibre, client absent, poteau cassé..."
-          autoFocus
-        />
+        <p className="font-bold text-red-700 text-lg mb-1">{modif ? 'Modifier le NON OK — ' : 'NON OK — '}FGP {fgp}</p>
+        <div className="space-y-3">
+          {avecMotifs && (
+            <div>
+              <p className="text-xs font-semibold text-slate-500 mb-1.5">Motif</p>
+              {/* key : le choix repart des valeurs initiales à chaque ouverture */}
+              <ChoixMotif key={`${fgp}-${initialMotif}`} motifs={motifs!} value={motif} onChange={setMotif} tone="nok" />
+            </div>
+          )}
+          <div>
+            <p className="text-xs font-semibold text-slate-500 mb-1.5">
+              {avecMotifs ? 'Commentaire (ex. CST TZ3Z04 1411/1)' : 'Commentaire obligatoire (motif de non-résolution)'}
+            </p>
+            <textarea
+              className="w-full border border-slate-200 rounded-lg p-3 text-sm resize-none focus:outline-none focus:border-blue-500 bg-slate-50"
+              rows={avecMotifs ? 3 : 5}
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
+              placeholder="Ex: Pas de signal fibre, client absent, poteau cassé..."
+              autoFocus={!avecMotifs}
+            />
+          </div>
+          {initialDateMessage !== undefined && (
+            <ChampDate label="Date du message (OT reçu le)" aide="Le délai (TLID / hors délai) et les points sont recalculés depuis cette date." value={dateMessage} onChange={setDateMessage} />
+          )}
+        </div>
         <div className="flex gap-3 mt-4">
           <Button variant="outline" size="lg" className="flex-1" onClick={onClose}>
             Annuler
@@ -317,10 +413,14 @@ export function NOKSheet({
             className="flex-1"
             disabled={!valid}
             onClick={() => {
-              onConfirm(comment.trim());
+              onConfirm(comment.trim(), {
+                ...(avecMotifs ? { motifCloture: motif.trim() } : {}),
+                // date du message envoyée seulement si elle a été changée
+                ...(dateMessage && dateMessage !== initialDateMessage ? { dateMessage } : {}),
+              });
             }}
           >
-            {initialComment ? 'Enregistrer la modification' : 'Confirmer NON OK'}
+            {modif ? 'Enregistrer la modification' : 'Confirmer NON OK'}
           </Button>
         </div>
       </div>
@@ -333,8 +433,10 @@ export interface OKSheetValues {
   poteau: number;
   equipe: string;
   motif: string;
+  /** motif choisi à la clôture, parmi les motifs des équipes (motif_cloture) */
+  motifCloture?: string;
   dateClt: string;
-  /** date du message (« OT reçu le ») : modifiable seulement en mode « Modifier » */
+  /** date du message (« OT reçu le ») */
   dateMessage?: string;
   // Lecture seule : dernier fichier de scan (scan_results), jamais saisi à la main
   rxDbm: number | '';
@@ -348,6 +450,7 @@ export function OKSheet({
   fgp,
   initialValues,
   equipesOptions,
+  motifs,
   mode = 'close',
   onClose,
   onConfirm,
@@ -356,6 +459,8 @@ export function OKSheet({
   fgp: string;
   initialValues: OKSheetValues;
   equipesOptions: { id: string; name: string }[];
+  /** motifs « fait » des équipes : proposés en boutons */
+  motifs?: string[];
   mode?: 'close' | 'edit';
   onClose: () => void;
   onConfirm: (values: OKSheetValues) => void;
@@ -382,6 +487,13 @@ export function OKSheet({
         <p className="text-xs text-slate-500 mb-4">Les champs sont pré-remplis avec ce qui est déjà programmé — modifie si besoin.</p>
 
         <div className="space-y-3">
+          {!!motifs?.length && (
+            <div>
+              <p className="text-xs font-semibold text-slate-500 mb-1.5">Motif (facultatif)</p>
+              <ChoixMotif key={`${fgp}-${initialValues.motifCloture ?? ''}`} motifs={motifs} value={values.motifCloture ?? ''} onChange={(v) => set('motifCloture', v)} tone="ok" />
+            </div>
+          )}
+
           <div>
             <label className="text-xs font-semibold text-slate-500 block mb-1">Poteau (nombre utilisé)</label>
             <input
@@ -410,7 +522,7 @@ export function OKSheet({
           </div>
 
           <div>
-            <label className="text-xs font-semibold text-slate-500 block mb-1">Motif (si nécessaire)</label>
+            <label className="text-xs font-semibold text-slate-500 block mb-1">{motifs?.length ? 'Remarque (texte de l’OT)' : 'Motif (si nécessaire)'}</label>
             <textarea
               className="w-full border border-slate-200 rounded-lg p-2.5 text-sm resize-none bg-slate-50 focus:outline-none focus:border-blue-500"
               rows={2}
@@ -419,28 +531,16 @@ export function OKSheet({
             />
           </div>
 
-          {mode === 'edit' && (
-            <div>
-              <label className="text-xs font-semibold text-slate-500 block mb-1">Date du message (OT reçu le)</label>
-              <input
-                type="date"
-                className="w-full border border-slate-200 rounded-lg p-2.5 text-sm bg-slate-50 focus:outline-none focus:border-blue-500"
-                value={values.dateMessage ?? ''}
-                onChange={(e) => set('dateMessage', e.target.value)}
-              />
-              <p className="text-[11px] text-slate-400 mt-1">Le délai (TLID / hors délai) et les points sont recalculés depuis cette date.</p>
-            </div>
+          {values.dateMessage !== undefined && (
+            <ChampDate
+              label="Date du message (OT reçu le)"
+              aide="Le délai (TLID / hors délai) et les points sont recalculés depuis cette date."
+              value={values.dateMessage ?? ''}
+              onChange={(v) => set('dateMessage', v)}
+            />
           )}
 
-          <div>
-            <label className="text-xs font-semibold text-slate-500 block mb-1">Date de mise en service</label>
-            <input
-              type="date"
-              className="w-full border border-slate-200 rounded-lg p-2.5 text-sm bg-slate-50 focus:outline-none focus:border-blue-500"
-              value={values.dateClt}
-              onChange={(e) => set('dateClt', e.target.value)}
-            />
-          </div>
+          <ChampDate label="Date de mise en service" value={values.dateClt} onChange={(v) => set('dateClt', v)} />
 
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
             <p className="text-xs font-semibold text-slate-500 mb-1.5">Réseau — dernier fichier de scan</p>
@@ -512,6 +612,25 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 }
 
 // ─── StatCard ─────────────────────────────────────────────────────────────────
+/** Ramène une couleur libre à la palette sobre (même famille de sens) : bleu marque, vert, ambre, rouge ou gris */
+function couleurSobre(hex?: string): string {
+  if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return 'var(--color-blue-600)';
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const d = max - min;
+  const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  if (sat < 0.25) return 'var(--color-slate-400)';
+  const h = (max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60;
+  const hue = (h + 360) % 360;
+  if (hue < 15 || hue >= 330) return 'var(--color-red-600)';
+  if (hue < 55) return 'var(--color-amber-500)';
+  if (hue < 170) return 'var(--color-green-600)';
+  if (hue < 260) return 'var(--color-blue-600)';
+  return 'var(--color-slate-400)'; // violets / roses décoratifs
+}
+
 export function StatCard({
   value,
   label,
@@ -536,7 +655,7 @@ export function StatCard({
         onClick ? 'cursor-pointer hover:shadow-md transition-shadow' : 'cursor-default'
       } ${active ? 'border-blue-400 ring-2 ring-blue-100' : 'border-slate-200'}`}
     >
-      <div className="absolute top-0 left-0 right-0 h-1 rounded-t-xl" style={{ background: accent ?? '#1565C0' }} />
+      <div className="absolute top-0 left-0 right-0 h-1 rounded-t-xl" style={{ background: couleurSobre(accent) }} />
       <div className="text-3xl font-black text-slate-900">{value}</div>
       <div className="text-xs text-slate-500 mt-1 font-medium">{label}</div>
       <div className="absolute top-4 right-4 text-2xl opacity-10">{icon}</div>

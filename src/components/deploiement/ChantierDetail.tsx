@@ -2,11 +2,12 @@
 // chemin (posés / non posés), design de la zone, et export Excel d'avancement.
 // Modification : administrateur et superviseur. Directeur : consultation et export.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, FileSpreadsheet, Pencil, Trash2 } from 'lucide-react';
+import { AlertTriangle, Check, FileSpreadsheet, ListOrdered, Pencil, Trash2 } from 'lucide-react';
 import { Button, Input, Modal, useToast } from '@/components/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { enregistrerJours, fetchCables, fetchDesign, fetchJournal, marquerCablesPoses, supprimerJour } from '@/lib/deploiementService';
 import { ExportAvancement } from './ExportAvancement';
+import { NombreCables } from './NombreCables';
 import {
   COLONNES_JOURNAL,
   chemin,
@@ -154,6 +155,7 @@ export function ChantierDetail({
   };
 
   const [exportOuvert, setExportOuvert] = useState(false);
+  const [nombreOuvert, setNombreOuvert] = useState(false);
   const donneesExport = useMemo(() => ({ design, jours, cables }), [design, jours, cables]);
 
   const ongletBtn = (id: Onglet, label: string) => (
@@ -173,12 +175,16 @@ export function ChantierDetail({
           {ongletBtn('journal', 'Journal d’avancement')}
           {ongletBtn('cables', `Câbles (${cables.length})`)}
           {ongletBtn('design', 'Design')}
-          <Button size="sm" variant="outline" className="ml-auto" icon={<FileSpreadsheet className="w-3.5 h-3.5" />} onClick={() => setExportOuvert(true)} disabled={!charge}>
+          <Button size="sm" variant="outline" className="ml-auto" icon={<ListOrdered className="w-3.5 h-3.5" />} onClick={() => setNombreOuvert(true)} disabled={!cables.length}>
+            Câbles par longueur
+          </Button>
+          <Button size="sm" variant="outline" icon={<FileSpreadsheet className="w-3.5 h-3.5" />} onClick={() => setExportOuvert(true)} disabled={!charge}>
             Exporter l’avancement (Excel)
           </Button>
         </div>
         {erreur && <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{erreur}</p>}
         {!charge && <p className="text-sm text-slate-500">Chargement…</p>}
+        {nombreOuvert && <NombreCables segments={cables} titre={chantier.zone || chantier.nom} avecPose onClose={() => setNombreOuvert(false)} />}
         {exportOuvert && <ExportAvancement chantier={chantier} donnees={donneesExport} onClose={() => setExportOuvert(false)} />}
 
         {charge && onglet === 'journal' && (

@@ -152,7 +152,7 @@ export default function VehiculesPage() {
         <StatCard value={counts.reserve} label="En réserve" icon="" accent="#E9A93B" />
         <StatCard value={counts.maintenance} label="Maintenance" icon="" accent="#C62828" />
         <StatCard value={counts.horsService} label="Hors service / disparus" icon="" accent="#6A1B9A" />
-        <StatCard value={mru(counts.depenses)} label="Dépenses (MRU)" icon="" accent="#A1442A" />
+        <StatCard value={mru(counts.depenses)} label="Dépenses (MRU)" icon="" accent="#37474F" />
       </div>
 
       <Card>

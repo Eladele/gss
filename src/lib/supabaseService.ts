@@ -138,6 +138,8 @@ export async function updateSituationStatus(
     poteau?: number;
     equipe?: string;
     motif?: string;
+    /** motif choisi à la clôture (mêmes motifs que les équipes) : motif_cloture */
+    motifCloture?: string;
     /** date du message (« OT reçu le ») : date_message et date_recu */
     dateMessage?: string;
     /** profil qui clôture (id) — le nom affiché vient de profiles */
@@ -152,6 +154,7 @@ export async function updateSituationStatus(
     if (extra.poteau !== undefined) payload.poteau = extra.poteau;
     if (extra.equipe !== undefined) Object.assign(payload, await colEquipe(extra.equipe));
     if (extra.motif !== undefined) payload.motif = extra.motif;
+    if (extra.motifCloture !== undefined) payload.motif_cloture = extra.motifCloture;
     if (extra.dateMessage) {
       payload.date_message = extra.dateMessage;
       payload.date_recu = extra.dateMessage;
@@ -369,6 +372,7 @@ function mapSituation(row: LigneBase): Situation {
     motifCloture: row.motif_cloture ?? '',
     numeroOt: row.numero_ot ?? undefined,
     assigneLe: row.assigne_le ?? row.created_at ?? null,
+    envoyeLe: row.assigne_le ?? null,
     dateProgramme: row.date_programme ?? null,
     dateRecu: row.date_recu ?? row.date_message ?? row.date_depo ?? null,
     traiteLe: row.traite_le ?? null,
