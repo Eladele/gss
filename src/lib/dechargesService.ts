@@ -78,6 +78,27 @@ export async function marquerDecharges(ids: string[]): Promise<number> {
   return n;
 }
 
+/**
+ * Garde la trace des fiches retrouvées dans le fichier importé (table decharges_importees) : seule
+ * cette trace compte comme décharge dans le suivi quotidien, pas la case cochée par le technicien.
+ */
+export async function enregistrerDechargesImportees(lignes: { id: string; date: string | null }[], fichier: string): Promise<void> {
+  const le = new Date().toISOString();
+  const vues = new Set<string>();
+  const rows = lignes
+    .filter((l) => l.id && !vues.has(l.id) && vues.add(l.id))
+    .map((l) => ({ situation_id: l.id, importe_le: le, fichier, date_intervention: l.date ? l.date.slice(0, 10) : null }));
+  for (let i = 0; i < rows.length; i += 200) {
+    const { error } = await supabase.from('decharges_importees').upsert(rows.slice(i, i + 200), { onConflict: 'situation_id' });
+    if (error)
+      throw new Error(
+        error.code === '42P01' || /decharges_importees/.test(error.message ?? '')
+          ? 'Table des décharges importées absente : exécuter supabase_decharges_importees.sql'
+          : error.message || 'Enregistrement des décharges importées impossible',
+      );
+  }
+}
+
 const lire = (v: unknown): Record<string, unknown> => {
   if (!v) return {};
   if (typeof v === 'object') return v as Record<string, unknown>;

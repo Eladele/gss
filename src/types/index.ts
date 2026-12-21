@@ -36,6 +36,15 @@ export interface Equipe {
   ville?: Ville;
 }
 
+/** Compte de connexion rattaché à une équipe ou à un employé (fonction comptes_equipes) */
+export interface CompteEquipe {
+  id: string;
+  name: string;
+  role: Role;
+  teamId: string | null;
+  employeeId: string | null;
+}
+
 export interface Situation {
   id: string;
   fgp: string;
@@ -130,6 +139,7 @@ export interface Employee {
   nni?: string; // Numéro National d'Identification
   ville?: string; // NKTT, NDB, KEADI, ROSSO...
   equipeNom?: string; // équipe RH d'appartenance (ex: ARAFAT, CENTRE VILLE, TVZ, Déploiement...)
+  teamId?: string | null; // employees.team_id : la relation réelle avec l'équipe (equipeNom en est le nom)
   dateEmbauche?: string;
   actif: boolean;
   /** salaire suspendu (admin / directeur) : exclu des ordres de virement et de la caisse */

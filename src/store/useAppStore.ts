@@ -31,6 +31,7 @@ import {
   deleteLeave,
   updateEquipe,
   deleteEquipe,
+  affecterEmployesEquipe,
   fetchVehicles,
   createVehicle,
   updateVehicle,
@@ -144,6 +145,8 @@ interface AppState {
   addEquipe: (equipe: Partial<Equipe>) => Promise<void>;
   editEquipe: (id: string, equipe: Partial<Equipe>) => Promise<void>;
   removeEquipe: (id: string) => Promise<void>;
+  /** ajoute des employés à une équipe (teamId) ou les en retire (null) */
+  affecterEmployes: (employeeIds: string[], teamId: string | null) => Promise<void>;
   // Employés & congés (admin uniquement)
   loadEmployees: () => Promise<void>;
   loadDirectorSignature: () => Promise<void>;
@@ -584,7 +587,27 @@ export const useAppStore = create<AppState>()(
 
       removeEquipe: async (id) => {
         await deleteEquipe(id);
-        set((s) => ({ equipes: s.equipes.filter((e) => e.id !== id) }));
+        set((s) => ({
+          equipes: s.equipes.filter((e) => e.id !== id),
+          // employees.team_id ON DELETE SET NULL
+          employees: s.employees.map((e) => (e.teamId === id ? { ...e, teamId: null, equipeNom: '' } : e)),
+        }));
+      },
+
+      affecterEmployes: async (employeeIds, teamId) => {
+        await affecterEmployesEquipe(employeeIds, teamId);
+        const ids = new Set(employeeIds);
+        set((s) => {
+          const nom = teamId ? (s.equipes.find((q) => q.id === teamId)?.name ?? '') : '';
+          const employees = s.employees.map((e) => (ids.has(e.id) ? { ...e, teamId, equipeNom: nom } : e));
+          // la base retire le titre de chef à celui qui quitte son équipe (trigger employees_equipe_sync)
+          const equipes = s.equipes.map((q) => {
+            const membres = employees.filter((e) => e.teamId === q.id);
+            const chefParti = !!q.chefId && ids.has(q.chefId) && q.id !== teamId;
+            return { ...q, chefId: chefParti ? null : q.chefId, elements: membres.map((e) => e.name) };
+          });
+          return { employees, equipes };
+        });
       },
 
       // ─── Employés, congés & prêts ─────────────────────────────────────────
@@ -626,7 +649,15 @@ setDirectorSignature: async (base64) => {
 
       editEmployee: async (id, emp) => {
         await updateEmployee(id, emp);
-        set((s) => ({ employees: s.employees.map((e) => (e.id === id ? { ...e, ...emp } : e)) }));
+        set((s) => {
+          // l'équipe se saisit par son nom : on garde teamId en accord
+          const patch: Partial<Employee> = { ...emp };
+          if (emp.equipeNom !== undefined) {
+            const n = (emp.equipeNom ?? '').trim().toLowerCase();
+            patch.teamId = n ? (s.equipes.find((q) => q.name.trim().toLowerCase() === n)?.id ?? null) : null;
+          }
+          return { employees: s.employees.map((e) => (e.id === id ? { ...e, ...patch } : e)) };
+        });
       },
 
       suspendreSalaire: async (id, suspendu, motif = '') => {

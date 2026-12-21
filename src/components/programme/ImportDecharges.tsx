@@ -10,6 +10,7 @@ import {
   fetchDernierImportDecharges,
   fichesParClients,
   fichesParFgp,
+  enregistrerDechargesImportees,
   marquerDecharges,
   type DernierImportDecharges,
 } from '@/lib/dechargesService';
@@ -191,12 +192,23 @@ export function ImportDecharges({
     }
   };
 
+  // fiches retrouvées dans le fichier (à décharger ou déjà cochées) : seules elles comptent comme décharge
+  const confirmees = analyse ? analyse.rapprochements.filter((r) => r.ot && (r.etat === 'a_decharger' || r.etat === 'deja')) : [];
+
   const appliquer = async () => {
-    if (!analyse?.aDecharger.length) return;
+    if (!analyse || !confirmees.length) return;
     setBusy('Mise à jour des décharges…');
     try {
       if (Object.values(choix).some(Boolean)) await enregistrerAliasTechniciens({ ...alias, ...Object.fromEntries(Object.entries(choix).filter(([, v]) => v)) });
-      const n = await marquerDecharges(analyse.aDecharger.map((r) => r.ot!.id));
+      const n = analyse.aDecharger.length ? await marquerDecharges(analyse.aDecharger.map((r) => r.ot!.id)) : 0;
+      try {
+        await enregistrerDechargesImportees(
+          confirmees.map((r) => ({ id: r.ot!.id, date: r.ligne.date || null })),
+          fichier,
+        );
+      } catch (e) {
+        showToast(errMsg(e), 'info');
+      }
       await enregistrerDernierImport({
         le: new Date().toISOString(),
         parNom: user.name,
@@ -205,7 +217,12 @@ export function ImportDecharges({
         du: analyse.periode?.du ?? '',
         au: analyse.periode?.au ?? '',
       }).catch(() => undefined);
-      showToast(`${n} fiche${n > 1 ? 's' : ''} marquée${n > 1 ? 's' : ''} « Déchargé »`, 'success');
+      showToast(
+        n
+          ? `${n} fiche${n > 1 ? 's' : ''} marquée${n > 1 ? 's' : ''} « Déchargé »`
+          : `${confirmees.length} décharge${confirmees.length > 1 ? 's' : ''} du fichier enregistrée${confirmees.length > 1 ? 's' : ''}`,
+        'success',
+      );
       onDone();
       fermer();
     } catch (e) {
@@ -461,8 +478,10 @@ export function ImportDecharges({
               <Button variant="outline" size="sm" icon={<FileSpreadsheet className="w-3.5 h-3.5" />} onClick={exporter}>
                 Rapport Excel
               </Button>
-              <Button size="sm" onClick={appliquer} disabled={!!busy || !analyse.aDecharger.length}>
-                Marquer {analyse.aDecharger.length} fiche{analyse.aDecharger.length > 1 ? 's' : ''} « Déchargé »
+              <Button size="sm" onClick={appliquer} disabled={!!busy || !confirmees.length}>
+                {analyse.aDecharger.length
+                  ? `Marquer ${analyse.aDecharger.length} fiche${analyse.aDecharger.length > 1 ? 's' : ''} « Déchargé »`
+                  : `Enregistrer ${confirmees.length} décharge${confirmees.length > 1 ? 's' : ''} du fichier`}
               </Button>
             </div>
           </>

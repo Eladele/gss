@@ -5,10 +5,10 @@ import { Card, CardHeader, Button, Modal, Select, Input, EmptyState, StatCard, P
 import { errMsg } from '@/utils';
 import { parseAvancementExcel, parseKmlOrKmz, type AvancementParsed, type KmlParsed } from '@/utils/deploiementImport';
 import type { Chantier } from '@/types';
-import { ImportDesign } from '@/components/deploiement/ImportDesign';
 import { ChantierDetail } from '@/components/deploiement/ChantierDetail';
 import { enregistrerJours } from '@/lib/deploiementService';
 import { ExportAvancement } from '@/components/deploiement/ExportAvancement';
+import { ImportDesign } from '@/components/deploiement/ImportDesign';
 
 function pct(fait: number, prevu: number): number {
   if (!prevu) return 0;

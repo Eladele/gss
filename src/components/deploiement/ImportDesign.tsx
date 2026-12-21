@@ -1,20 +1,16 @@
-// Import du design d'une zone (plan Huawei « FTTH Design ») : le PDF est lu automatiquement (page de
-// garde, tableau Workload, câbles feeder MPO, câbles de chaque Hub Box) ; les captures des Hub Box
-// restent possibles si le PDF n'est pas lisible. Tout est à vérifier avant l'enregistrement.
+// Import du design d'une zone (plan Huawei « FTTH Design ») : page de garde du PDF, tableau
+// Workload, câbles feeder MPO et captures des Hub Box (longueurs lues automatiquement, à vérifier).
 import { useMemo, useState } from 'react';
-import { AlertTriangle, FileText, Image as ImageIcon, ListOrdered, Plus, RotateCcw, Scissors, Trash2, Wand2 } from 'lucide-react';
+import { AlertTriangle, FileText, Image as ImageIcon, Plus, RotateCcw, Scissors, Trash2, Wand2 } from 'lucide-react';
 import { Button, Input, Modal, Select, useToast } from '@/components/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { enregistrerDesign } from '@/lib/deploiementService';
 import { lireCapturesHub } from '@/utils/ocrHubBox';
-import { NombreCables } from './NombreCables';
 import { lireDesignPdf } from '@/utils/pdfVecteur';
 import {
   DESIGN_VIDE,
-  aValeur,
   couperParJonction,
   douteSegment,
-  doutesHub,
   grilleFeeder,
   grilleHub,
   poteauxAPoser,
@@ -37,12 +33,10 @@ const CHAMPS_WORKLOAD: { cle: keyof Workload; label: string; aide?: string }[] =
   { cle: 'xBox', label: 'X-Box' },
   { cle: 'subBox', label: 'Sub Box' },
   { cle: 'endBox', label: 'End Box' },
-  { cle: 'poteauxB1', label: 'Poteaux B1', aide: 'Sur certains plans seulement (0 sinon)' },
   { cle: 'poteauxB2', label: 'Poteaux B2' },
   { cle: 'poteauxC1', label: 'Poteaux C1' },
   { cle: 'poteauxC2', label: 'Poteaux C2 (existants)' },
   { cle: 'poteauxD1', label: 'Poteaux D1 (drop)', aide: 'Gardés, mais pas comptés dans les poteaux à poser' },
-  { cle: 'poteauxD2', label: 'Poteaux D2 (drop existants)', aide: 'Sur certains plans seulement ; pas comptés dans les poteaux à poser' },
   { cle: 'totalPoteauxIndique', label: 'Total poteaux indiqué' },
 ];
 
@@ -75,7 +69,6 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
   const [hubOuvert, setHubOuvert] = useState<number | null>(null);
   const [busy, setBusy] = useState('');
   const [image, setImage] = useState<string | null>(null);
-  const [nombreOuvert, setNombreOuvert] = useState(false);
 
   const w = design.workload;
   const setW = (cle: keyof Workload, v: string) => {
@@ -86,19 +79,14 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
       setFeeder(grilleFeeder(workload.hubBox || 4, workload.xBox || 1));
   };
   const distribution = useMemo(() => Object.keys(hubs).map(Number).sort((a, b) => a - b).flatMap((h) => hubs[h]), [hubs]);
-  // câbles réels : les cases vides de la grille (sorties non prévues sur le plan) ne sont pas enregistrées
-  const distributionUtile = useMemo(() => distribution.filter(aValeur), [distribution]);
-  const tousCables = useMemo(() => [...feeder.filter(aValeur), ...distributionUtile], [feeder, distributionUtile]);
+  const tousCables = useMemo(() => [...feeder.filter((f) => f.mesureM != null || f.cableM != null), ...distribution], [feeder, distribution]);
   const totaux = totauxCables(tousCables);
-  const alertes = verifierWorkload(w, distributionUtile);
+  const alertes = verifierWorkload(w, distribution);
   const remarqueX = remarqueXBox(pagesPdf, w);
   const feederSaisi = feeder.some((f) => f.mesureM != null || f.cableM != null);
   const alertesFeeder = feederSaisi ? verifierFeeder(feeder, w) : [];
   const recreerFeeder = () => setFeeder(grilleFeeder(w.hubBox || 4, w.xBox || 1));
-  const doutesParHub = useMemo(() => Object.fromEntries(Object.entries(hubs).map(([h, segs]) => [h, doutesHub(segs)])) as Record<number, (string | null)[]>, [hubs]);
-  const doutes = Object.values(doutesParHub)
-    .flat()
-    .filter(Boolean).length;
+  const doutes = distribution.filter((s) => douteSegment(s)).length;
 
   const lirePdf = async (f: File) => {
     setBusy('Lecture du plan…');
@@ -111,7 +99,6 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
         ...Object.fromEntries(Object.entries(info).filter(([, v]) => v)),
         fichier: f.name,
         workload: lu.workload ?? d.workload,
-        remarques: lu.remarques.length ? lu.remarques : d.remarques,
       }));
       if (lu.feeder.length) setFeeder(lu.feeder);
       const nbHubs = Object.keys(lu.hubs).length;
@@ -119,10 +106,8 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
         setHubs(lu.hubs);
         setHubOuvert(Number(Object.keys(lu.hubs)[0]));
       }
-      const dist = Object.values(lu.hubs).flat().filter(aValeur);
-      const doutesLus = Object.values(lu.hubs)
-        .flatMap((segs) => doutesHub(segs))
-        .filter(Boolean).length;
+      const dist = Object.values(lu.hubs).flat();
+      const doutesLus = dist.filter((s) => douteSegment(s)).length;
       setLecture(
         [
           lu.workload ? 'tableau Workload' : null,
@@ -196,9 +181,9 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
       const remarques = [...new Set([...(design.remarques ?? []), ...(remarqueX ? [remarqueX] : [])])];
       const d: DesignZone = { ...design, remarques, importeLe: new Date().toISOString(), importePar: user?.name };
       const feederUtile = feeder.filter((f) => f.mesureM != null || f.cableM != null).map((f, k) => ({ ...f, ordre: k + 1 }));
-      const prevus = await enregistrerDesign(id, d, [...feederUtile, ...distributionUtile]);
+      const prevus = await enregistrerDesign(id, d, [...feederUtile, ...distribution]);
       useAppStore.setState((s) => ({ chantiers: s.chantiers.map((x) => (x.id === id ? { ...x, ...prevus } : x)) }));
-      showToast(`Design enregistré : ${feederUtile.length + distributionUtile.length} câbles, ${poteauxAPoser(w)} poteaux à poser`, 'success');
+      showToast(`Design enregistré : ${feederUtile.length + distribution.length} câbles, ${poteauxAPoser(w)} poteaux à poser`, 'success');
       onClose();
     } catch (e) {
       showToast(errMsg(e), 'error');
@@ -259,14 +244,6 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
               : 'Les chiffres de ce PDF n’ont pas pu être lus : saisissez le tableau Workload et les câbles MPO, et ajoutez les captures des Hub Box (étape 4).'}
           </p>
         )}
-        {lecture &&
-          (design.remarques ?? [])
-            .filter((r) => r !== remarqueX)
-            .map((r) => (
-              <p key={r} className="text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2 flex gap-1.5">
-                <AlertTriangle className="w-4 h-4 shrink-0" /> {r}
-              </p>
-            ))}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {(
             [
@@ -297,9 +274,7 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
         </div>
         <div className="flex flex-wrap gap-2 text-sm">
           <span className="px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 font-semibold">
-            Poteaux à poser : {w.poteauxB1 ? `${w.poteauxB1} + ` : ''}
-            {w.poteauxB2} + {w.poteauxC1} + {w.poteauxC2} = {poteauxAPoser(w)} (D1 : {w.poteauxD1}
-            {w.poteauxD2 ? `, D2 : ${w.poteauxD2}` : ''}, non comptés)
+            Poteaux à poser : {w.poteauxB2} + {w.poteauxC1} + {w.poteauxC2} = {poteauxAPoser(w)} (D1 : {w.poteauxD1}, non compté)
           </span>
         </div>
         {alertes.map((a) => (
@@ -447,7 +422,7 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
                 .map(Number)
                 .sort((a, b) => a - b)
                 .map((h) => {
-                  const nb = (doutesParHub[h] ?? []).filter(Boolean).length;
+                  const nb = hubs[h].filter((s) => douteSegment(s)).length;
                   return (
                     <button
                       key={h}
@@ -486,7 +461,7 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
                             </td>
                             {seg.map((s, k) => {
                               const i = b * 4 + k;
-                              const d = doutesParHub[hubOuvert]?.[i] ?? null;
+                              const d = douteSegment(s);
                               return (
                                 <td key={k} className={`p-1 align-top ${d ? 'bg-orange-50' : ''}`} title={d ?? undefined}>
                                   <p className="text-[10px] text-slate-500 whitespace-nowrap">→ {s.vers}</p>
@@ -547,10 +522,7 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
             <p className="font-black text-lg">{doutes}</p>
           </div>
         </div>
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="outline" className="sm:mr-auto" icon={<ListOrdered className="w-4 h-4" />} onClick={() => setNombreOuvert(true)} disabled={!tousCables.length}>
-            Nombre de câbles par longueur
-          </Button>
+        <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onClose}>
             Annuler
           </Button>
@@ -560,7 +532,6 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
         </div>
       </div>
 
-      {nombreOuvert && <NombreCables segments={tousCables} titre={design.site || design.zone || undefined} onClose={() => setNombreOuvert(false)} />}
       {image && (
         <div className="fixed inset-0 z-[60] bg-black/70 flex items-center justify-center p-4" onClick={() => setImage(null)}>
           <img src={image} alt="Capture agrandie" className="max-w-full max-h-full bg-white rounded-lg" />

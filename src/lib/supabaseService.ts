@@ -2,7 +2,7 @@ import { supabase } from './supabase';
 import { dataUrlDepuis, envoyerFichierMarque, estAdresse } from './fichiersMarque';
 import { toDataUrl } from '@/utils/signature';
 import { invalidateTeams, normNom, teamIdFor, teamIdsFor, upsertLignes } from './refs';
-import type { Situation, Equipe, ImportRecord, User, Employee, LeaveRecord, Vehicle, Materiel, ScanRecord, Loan, LoanPayment, SalaryMonth, Chantier, NoeudReseau, Role, ChangementSalaire } from '@/types';
+import type { CompteEquipe, Situation, Equipe, ImportRecord, User, Employee, LeaveRecord, Vehicle, Materiel, ScanRecord, Loan, LoanPayment, SalaryMonth, Chantier, NoeudReseau, Role, ChangementSalaire } from '@/types';
 
 // ─── RÉFÉRENCES ──────────────────────────────────────────────────────────────
 // La base relie chaque enregistrement à son équipe (team_id) et à la personne qui a agi
@@ -222,7 +222,12 @@ export async function deleteSituation(id: string): Promise<void> {
 
 // Chef = employé (teams.chef_id) ; à défaut, le compte « chef » rattaché à l'équipe.
 // Membres = employés de l'équipe (employees.team_id).
-const EQUIPE_SELECT = '*, chef:employees!chef_id(name), membres:employees!team_id(name), comptes:profiles(name, role)';
+// Noms de contraintes explicites : profiles relie aussi teams et employees (team_id, employee_id),
+// PostgREST verrait sinon plusieurs chemins possibles.
+const EQUIPE_SELECT =
+  '*, chef:employees!teams_chef_id_fkey(name), membres:employees!employees_team_id_fkey(name), comptes:profiles!profiles_team_id_fkey(name, role)';
+/** équipe d'un employé (employees.team_id) */
+const EQUIPE_EMPLOYE = 'team:teams!employees_team_id_fkey(name)';
 
 /** Chef d'équipe : employé de ce nom, créé (poste « Chef d'équipe ») s'il n'existe pas */
 async function chefId(nom: string | undefined, teamId: string): Promise<string | null> {
@@ -290,11 +295,39 @@ export async function updateEquipe(id: string, patch: Partial<Equipe>): Promise<
   if (patch.name !== undefined) payload.name = patch.name;
   if (patch.color !== undefined) payload.color = patch.color;
   if (patch.ville !== undefined) payload.ville = patch.ville;
-  // les membres se gèrent depuis la fiche de chaque employé (employees.team_id)
-  if (patch.leader !== undefined) payload.chef_id = await chefId(patch.leader, id);
+  // chef choisi parmi les employés (id) ; à défaut, nom saisi (employé créé s'il n'existe pas)
+  if (patch.chefId !== undefined) payload.chef_id = patch.chefId;
+  else if (patch.leader !== undefined) payload.chef_id = await chefId(patch.leader, id);
   const { error } = await supabase.from('teams').update(payload).eq('id', id);
   if (error) console.error('updateEquipe:', error);
   invalidateTeams();
+}
+
+/**
+ * Ajoute des employés à une équipe (teamId) ou les en retire (null) : employees.team_id.
+ * La base retire le titre de chef à celui qui quitte son équipe et fait suivre son compte chef
+ * (supabase_equipe_membres.sql).
+ */
+export async function affecterEmployesEquipe(employeeIds: string[], teamId: string | null): Promise<void> {
+  if (employeeIds.length === 0) return;
+  const { error } = await supabase.from('employees').update({ team_id: teamId }).in('id', employeeIds);
+  if (error) {
+    console.error('affecterEmployesEquipe:', error);
+    throw new Error(error.message);
+  }
+}
+
+/** Comptes rattachés aux équipes / employés ; [] si supabase_equipe_membres.sql n'est pas installé */
+export async function fetchComptesEquipes(): Promise<CompteEquipe[]> {
+  const { data, error } = await supabase.rpc('comptes_equipes');
+  if (error) return [];
+  return ((data ?? []) as LigneBase[]).map((r) => ({
+    id: r.id,
+    name: r.name ?? '',
+    role: r.role as Role,
+    teamId: r.team_id ?? null,
+    employeeId: r.employee_id ?? null,
+  }));
 }
 
 export async function deleteEquipe(id: string): Promise<void> {
@@ -448,6 +481,7 @@ function mapEmployee(row: LigneBase): Employee {
     nni: row.nni ?? '',
     ville: row.ville ?? '',
     equipeNom: row.team?.name ?? '',
+    teamId: row.team_id ?? null,
     dateEmbauche: row.date_embauche ?? '',
     actif: row.actif ?? true,
     salaireSuspendu: !!row.salaire_suspendu,
@@ -587,7 +621,7 @@ export async function saveDirectorSignature(base64: string | null): Promise<void
 // ─── EMPLOYÉS ──────────────────────────────────────────────────────────────────
 
 export async function fetchEmployees(): Promise<Employee[]> {
-  const { data, error } = await supabase.from('employees').select(`*, ${EQUIPE}`).order('name');
+  const { data, error } = await supabase.from('employees').select(`*, ${EQUIPE_EMPLOYE}`).order('name');
   if (error) {
     console.error('fetchEmployees:', error);
     return [];
@@ -612,7 +646,7 @@ export async function createEmployee(emp: Partial<Employee>): Promise<Employee |
       date_embauche: emp.dateEmbauche || null,
       actif: emp.actif ?? true,
     })
-    .select(`*, ${EQUIPE}`)
+    .select(`*, ${EQUIPE_EMPLOYE}`)
     .single();
   if (error) {
     console.error('createEmployee:', error);

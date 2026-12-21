@@ -5,7 +5,7 @@
 // Seul l'onglet ouvert est calculé et dessiné, et les filtres sont communs.
 // Exports : Excel, et deux PDF des délais (par ville / par équipe) pour la période et les filtres choisis.
 import { useMemo, useState } from 'react';
-import { FileDown, FileSpreadsheet, Upload } from 'lucide-react';
+import { ClipboardCheck, FileDown, FileSpreadsheet, Upload } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import {
   statsByEquipe,
@@ -26,6 +26,7 @@ import { errMsg } from '@/utils';
 import VueEnsemble from '@/components/dashboard/VueEnsemble';
 import RapportsDetailles from '@/components/dashboard/RapportsDetailles';
 import ProgressionEquipes from '@/components/dashboard/ProgressionEquipes';
+import ReponseSuivi from '@/components/dashboard/ReponseSuivi';
 import { enteteTlid, exporterRapportTlid, exporterStatsDelais, fr } from '@/utils/rapportPdf';
 import { fetchPenalites } from '@/lib/programmeService';
 import {
@@ -68,6 +69,7 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
   const { showToast } = useToast();
 
   const [onglet, setOngletState] = useState<Onglet>(ongletMemorise);
+  const [suiviOuvert, setSuiviOuvert] = useState(false);
   const setOnglet = (o: Onglet) => {
     setOngletState(o);
     try {
@@ -253,6 +255,11 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
           <Button variant="outline" size="sm" onClick={exporterExcel} disabled={scoped.length === 0}>
             <FileSpreadsheet className="w-4 h-4 mr-1 inline" /> Excel
           </Button>
+          {(user.role === 'admin' || user.role === 'superviseur' || user.role === 'directeur') && (
+            <Button variant="outline" size="sm" onClick={() => setSuiviOuvert(true)} title="Remplir le fichier « Suivi quotidien » reçu avec l’état des fiches dans GSS">
+              <ClipboardCheck className="w-4 h-4 mr-1 inline" /> Suivi quotidien
+            </Button>
+          )}
           {onNavigate && (user.role === 'admin' || user.role === 'superviseur') && (
             <Button size="sm" onClick={() => onNavigate('import-excel')}>
               <Upload className="w-4 h-4 mr-1 inline" /> Importer
@@ -260,6 +267,8 @@ export default function Dashboard({ onNavigate }: { onNavigate?: (p: 'import-exc
           )}
         </div>
       </div>
+
+      {suiviOuvert && <ReponseSuivi onClose={() => setSuiviOuvert(false)} />}
 
       {/* Filtres communs aux trois onglets */}
       <Card className="p-3 sm:p-4 space-y-3">

@@ -1,17 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '@/store/useAppStore';
-import { usePerimetre } from '@/hooks/usePerimetre';
-import { ProgressBar, ZoneChip, EmptyState, Modal, Button, Input, BtnEdit, BtnDelete } from '@/components/ui';
+import { memeVille, usePerimetre } from '@/hooks/usePerimetre';
+import { ZoneChip, EmptyState, Modal, Button, Input, BtnEdit, BtnDelete, useToast } from '@/components/ui';
 import { ETAT_MATERIEL_LABELS, ETAT_MATERIEL_STYLES } from '@/data';
-import type { Equipe } from '@/types';
+import { fetchComptesEquipes } from '@/lib/supabaseService';
+import type { CompteEquipe, Employee, Equipe } from '@/types';
 
 const VILLES = ['Nouakchott', 'Kaédi', 'Rosso', 'Nouadhibou'];
+
+/** Membres d'une équipe : employees.team_id (à défaut, ancien rapprochement par le nom) */
+function membresDe(eq: Equipe, employees: Employee[]): Employee[] {
+  const nom = eq.name.trim().toLowerCase();
+  return employees.filter((e) => (e.teamId !== undefined ? e.teamId === eq.id : (e.equipeNom ?? '').trim().toLowerCase() === nom));
+}
 
 function EquipeFormModal({ open, onClose, editing, villeImposee }: { open: boolean; onClose: () => void; editing: Equipe | null; villeImposee?: string }) {
   const addEquipe = useAppStore((s) => s.addEquipe);
   const editEquipe = useAppStore((s) => s.editEquipe);
   const [name, setName] = useState('');
+  const employees = useAppStore((s) => s.employees);
   const [leader, setLeader] = useState('');
+  const [chefId, setChefId] = useState<string>('');
   const [color, setColor] = useState('#1565C0');
   const [ville, setVille] = useState('Nouakchott');
   const [loading, setLoading] = useState(false);
@@ -23,21 +32,36 @@ function EquipeFormModal({ open, onClose, editing, villeImposee }: { open: boole
     if (editing) {
       setName(editing.name);
       setLeader(editing.leader);
+      setChefId(editing.chefId ?? '');
       setColor(editing.color);
       setVille(villeImposee ?? editing.ville ?? 'Nouakchott');
     } else {
       setName('');
       setLeader('');
+      setChefId('');
       setColor('#1565C0');
       setVille(villeImposee ?? 'Nouakchott');
     }
   }
 
+  // en modification : le chef se choisit parmi les éléments de l'équipe
+  const membres = editing ? membresDe(editing, employees) : [];
+  const choixChef = membres.length > 0;
+
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !leader.trim()) return;
+    if (!name.trim()) return;
+    if (editing && choixChef) {
+      setLoading(true);
+      const chef = membres.find((m) => m.id === chefId);
+      await editEquipe(editing.id, { name: name.trim(), chefId: chef?.id ?? null, leader: chef?.name ?? '', color, ville: ville as Equipe['ville'] });
+      setLoading(false);
+      onClose();
+      return;
+    }
+    if (!leader.trim()) return;
     setLoading(true);
     if (editing) {
       await editEquipe(editing.id, { name: name.trim(), leader: leader.trim(), color, ville: ville as Equipe['ville'] });
@@ -57,7 +81,24 @@ function EquipeFormModal({ open, onClose, editing, villeImposee }: { open: boole
         </div>
         <div>
           <label className="text-xs font-semibold text-slate-500 block mb-1.5">Chef d'équipe</label>
-          <Input required value={leader} onChange={(e) => setLeader(e.target.value)} placeholder="Ex: Ahmed" />
+          {choixChef ? (
+            <select
+              value={chefId}
+              onChange={(e) => setChefId(e.target.value)}
+              className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+            >
+              <option value="">— Aucun chef —</option>
+              {membres.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                  {m.poste ? ` · ${m.poste}` : ''}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <Input required value={leader} onChange={(e) => setLeader(e.target.value)} placeholder="Ex: Ahmed" />
+          )}
+          {choixChef && <p className="text-[10px] text-slate-400 mt-1">Choisi parmi les éléments de l'équipe.</p>}
           {!editing && (
             <p className="text-[10px] text-slate-400 mt-1">Un profil sera automatiquement créé pour le chef (mot de passe "chef2026").</p>
           )}
@@ -90,8 +131,8 @@ function EquipeFormModal({ open, onClose, editing, villeImposee }: { open: boole
           </div>
         </div>
         <p className="text-[10px] text-slate-400">
-          Les membres de l'équipe et le matériel assigné ne se saisissent plus ici : ils sont récupérés automatiquement depuis les modules
-          "Employés" et "Matériel" (en fonction de l'équipe RH renseignée sur chaque fiche).
+          Les éléments s'ajoutent depuis la carte de l'équipe (bouton « Ajouter des éléments ») ou la fiche de chaque employé ; le
+          matériel assigné vient du module "Matériel".
         </p>
         <div className="flex gap-3 justify-end pt-2">
           <Button type="button" variant="outline" onClick={onClose}>
@@ -106,8 +147,125 @@ function EquipeFormModal({ open, onClose, editing, villeImposee }: { open: boole
   );
 }
 
+function AjouterElementsModal({
+  equipe,
+  onClose,
+  villeImposee,
+  comptes,
+}: {
+  equipe: Equipe | null;
+  onClose: () => void;
+  villeImposee?: string;
+  comptes: CompteEquipe[];
+}) {
+  const employees = useAppStore((s) => s.employees);
+  const equipes = useAppStore((s) => s.equipes);
+  const affecterEmployes = useAppStore((s) => s.affecterEmployes);
+  const { showToast } = useToast();
+  const [recherche, setRecherche] = useState('');
+  const [choisis, setChoisis] = useState<Set<string>>(new Set());
+  const [sansEquipeSeul, setSansEquipeSeul] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const [prec, setPrec] = useState<Equipe | null>(null);
+  if (prec !== equipe) {
+    setPrec(equipe);
+    setRecherche('');
+    setChoisis(new Set());
+    setSansEquipeSeul(false);
+  }
+
+  const candidats = useMemo(() => {
+    if (!equipe) return [];
+    const q = recherche.trim().toLowerCase();
+    return employees
+      .filter((e) => e.actif && e.teamId !== equipe.id)
+      .filter((e) => !villeImposee || !e.ville || memeVille(e.ville, villeImposee))
+      .filter((e) => !sansEquipeSeul || !e.teamId)
+      .filter((e) => !q || e.name.toLowerCase().includes(q) || (e.mle ?? '').toLowerCase().includes(q) || (e.poste ?? '').toLowerCase().includes(q))
+      .sort((a, b) => Number(!!a.teamId) - Number(!!b.teamId) || a.name.localeCompare(b.name));
+  }, [employees, equipe, recherche, villeImposee, sansEquipeSeul]);
+
+  if (!equipe) return null;
+
+  const basculer = (id: string) =>
+    setChoisis((c) => {
+      const n = new Set(c);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const deplaces = candidats.filter((e) => choisis.has(e.id) && e.teamId);
+  const chefsDeplaces = deplaces.filter((e) => equipes.some((q) => q.chefId === e.id));
+
+  const valider = async () => {
+    if (choisis.size === 0) return;
+    if (chefsDeplaces.length > 0 && !confirm(`${chefsDeplaces.map((e) => e.name).join(', ')} ne sera plus chef de son équipe actuelle. Continuer ?`)) return;
+    setLoading(true);
+    try {
+      await affecterEmployes([...choisis], equipe.id);
+      showToast(`${choisis.size} élément(s) ajouté(s) à ${equipe.name}`, 'success');
+      onClose();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Échec de l'ajout", 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Modal open onClose={onClose} title={`Ajouter des éléments · ${equipe.name}`} size="lg">
+      <div className="space-y-3">
+        <div className="flex gap-2 items-center flex-wrap">
+          <div className="flex-1 min-w-[200px]">
+            <Input autoFocus value={recherche} onChange={(e) => setRecherche(e.target.value)} placeholder="Rechercher (nom, matricule, poste)…" />
+          </div>
+          <label className="flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+            <input type="checkbox" checked={sansEquipeSeul} onChange={(e) => setSansEquipeSeul(e.target.checked)} />
+            Sans équipe seulement
+          </label>
+        </div>
+        <div className="max-h-[50vh] overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+          {candidats.length === 0 ? (
+            <p className="text-xs text-slate-400 italic p-3">Aucun employé actif à ajouter.</p>
+          ) : (
+            candidats.map((e) => {
+              const aCompte = comptes.some((c) => c.employeeId === e.id);
+              return (
+                <label key={e.id} className={`flex items-center gap-2 px-3 py-2 text-xs cursor-pointer hover:bg-slate-50 ${choisis.has(e.id) ? 'bg-blue-50' : ''}`}>
+                  <input type="checkbox" checked={choisis.has(e.id)} onChange={() => basculer(e.id)} />
+                  <span className="font-medium text-slate-700">{e.name}</span>
+                  <span className="text-slate-400">
+                    {e.poste || 'technicien'} · {e.ville || '—'}
+                  </span>
+                  {aCompte && <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-semibold">compte</span>}
+                  <span className={`ml-auto text-[10px] font-semibold ${e.teamId ? 'text-amber-600' : 'text-slate-400'}`}>
+                    {e.teamId ? `actuellement : ${e.equipeNom || 'autre équipe'}` : 'sans équipe'}
+                  </span>
+                </label>
+              );
+            })
+          )}
+        </div>
+        {deplaces.length > 0 && (
+          <p className="text-[11px] text-amber-600">
+            {deplaces.length} élément(s) quitteront leur équipe actuelle (un employé n'appartient qu'à une seule équipe).
+          </p>
+        )}
+        <div className="flex gap-3 justify-end pt-1">
+          <Button type="button" variant="outline" onClick={onClose}>
+            Annuler
+          </Button>
+          <Button type="button" disabled={loading || choisis.size === 0} onClick={valider}>
+            {loading ? '...' : `Ajouter ${choisis.size || ''}`.trim()}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 export default function EquipesPage() {
-  const situations = useAppStore((s) => s.situations);
   // superviseur régional : seulement les équipes de sa ville
   const { equipes, ville: villePerimetre } = usePerimetre();
   const vehicles = useAppStore((s) => s.vehicles);
@@ -119,11 +277,16 @@ export default function EquipesPage() {
   const loadVehicles = useAppStore((s) => s.loadVehicles);
   const loadEmployees = useAppStore((s) => s.loadEmployees);
   const loadMateriels = useAppStore((s) => s.loadMateriels);
+  const affecterEmployes = useAppStore((s) => s.affecterEmployes);
+  const { showToast } = useToast();
+  const [comptes, setComptes] = useState<CompteEquipe[]>([]);
+  const [ajoutPour, setAjoutPour] = useState<Equipe | null>(null);
 
   useEffect(() => {
     if (vehicles.length === 0) loadVehicles();
     if (employees.length === 0) loadEmployees();
     if (materiels.length === 0) loadMateriels();
+    fetchComptesEquipes().then(setComptes);
   }, []);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -142,6 +305,15 @@ export default function EquipesPage() {
     setEditing(eq);
     setModalOpen(true);
   };
+  const retirer = async (eq: Equipe, emp: Employee) => {
+    if (!confirm(`Retirer ${emp.name} de l'équipe ${eq.name} ?${emp.id === eq.chefId ? "\nIl/elle ne sera plus chef d'équipe." : ''}`)) return;
+    try {
+      await affecterEmployes([emp.id], null);
+      showToast(`${emp.name} retiré(e) de ${eq.name}`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Échec du retrait', 'error');
+    }
+  };
 
   if (loading) {
     return (
@@ -158,7 +330,7 @@ export default function EquipesPage() {
         <div>
           <h1 className="text-2xl font-black text-slate-900">Gestion des Équipes</h1>
           <p className="text-slate-400 text-sm mt-0.5">
-            {equipes.length} équipes · {situations.length} situations
+            {equipes.length} équipes
           </p>
         </div>
         {canManage && (
@@ -173,21 +345,18 @@ export default function EquipesPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {equipes.map((eq) => {
-            const eqSits = situations.filter((s) => s.equipe?.toLowerCase() === eq.name.toLowerCase());
-            const ok = eqSits.filter((s) => s.status === 'ok').length;
-            const nok = eqSits.filter((s) => s.status === 'non_ok').length;
-            const pend = eqSits.filter((s) => s.status === 'pending' || s.status === 'urgent').length;
-            const pct = eqSits.length ? Math.round((ok / eqSits.length) * 100) : 0;
             const vehicle = vehicles.find((v) => (v.equipeNom ?? '').toLowerCase() === eq.name.toLowerCase());
 
-            // Relation réelle Équipe ↔ Employés (module RH), basée sur employees.equipeNom
-            const members = employees.filter((e) => (e.equipeNom ?? '').trim().toLowerCase() === eq.name.trim().toLowerCase());
-            // chef = employé désigné sur l'équipe (teams.chef_id), sinon le poste « Chef d'équipe »
+            // Relation Équipe ↔ Employés : employees.team_id
+            const members = membresDe(eq, employees);
+            // chef = employé désigné sur l'équipe (teams.chef_id, toujours membre), sinon le poste « Chef d'équipe »
             const chef =
               members.find((e) => e.id === eq.chefId) ??
-              employees.find((e) => e.id === eq.chefId) ??
               members.find((e) => (e.poste ?? '').toLowerCase().includes('chef')) ??
               null;
+            const aCompte = (id: string) => comptes.some((c) => c.employeeId === id);
+            // comptes de l'équipe qui ne sont reliés à aucun employé de l'équipe
+            const comptesSeuls = comptes.filter((c) => c.teamId === eq.id && !members.some((m) => m.id === c.employeeId));
             const techniciens = members.filter((e) => e.id !== chef?.id);
 
             // Relation réelle Équipe ↔ Matériel, basée sur materiels.equipeNom
@@ -213,9 +382,6 @@ export default function EquipesPage() {
                         {chef ? chef.name : eq.leader} (Chef) · {eq.ville ?? 'Nouakchott'}
                         {!chef && <span className="text-amber-500"> · à confirmer (aucun employé "Chef d'équipe" trouvé)</span>}
                       </div>
-                    </div>
-                    <div className="text-2xl font-black shrink-0" style={{ color: eq.color }}>
-                      {pct}%
                     </div>
                   </div>
 
@@ -253,10 +419,21 @@ export default function EquipesPage() {
 
                   {/* Membres réels (module Employés) */}
                   <div className="mb-4">
-                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Membres ({members.length})</p>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Membres ({members.length})</p>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => setAjoutPour(eq)}
+                          className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 hover:underline"
+                        >
+                          + Ajouter des éléments
+                        </button>
+                      )}
+                    </div>
                     {members.length === 0 ? (
                       <p className="text-xs text-slate-400 italic bg-slate-50 p-2 rounded border border-slate-100">
-                        Aucun employé rattaché — renseignez l'"Équipe (RH)" = "{eq.name}" sur ses fiches dans le module Employés.
+                        Aucun employé rattaché{canManage ? ' — utilisez « Ajouter des éléments ».' : '.'}
                       </p>
                     ) : (
                       <div className="space-y-1">
@@ -265,6 +442,12 @@ export default function EquipesPage() {
                             <span></span>
                             <span className="font-semibold text-blue-800">{chef.name}</span>
                             <span className="text-blue-400">{voitRh ? `Mle ${chef.mle || '—'} · ` : ''}Chef d'équipe</span>
+                            {aCompte(chef.id) && <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-semibold">compte</span>}
+                            {canManage && (
+                              <button type="button" onClick={() => retirer(eq, chef)} title="Retirer de l'équipe" className="ml-auto text-slate-400 hover:text-red-600 font-bold px-1">
+                                ×
+                              </button>
+                            )}
                           </div>
                         )}
                         {techniciens.map((t) => {
@@ -280,11 +463,21 @@ export default function EquipesPage() {
                                 {voitRh ? `Mle ${t.mle || '—'} · ` : ''}
                                 {t.poste || 'technicien'} · {t.ville || '—'}
                               </span>
+                              {aCompte(t.id) && <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-semibold">compte</span>}
                               {villeMismatch && (
-                                <span
-                                  className="ml-auto text-amber-600 font-semibold"
-                                  title={`Ville différente du chef (${chef?.ville})`}
-                                ></span>
+                                <span className="ml-auto text-amber-600 font-semibold text-[10px]" title={`Ville différente du chef (${chef?.ville})`}>
+                                  autre ville
+                                </span>
+                              )}
+                              {canManage && (
+                                <button
+                                  type="button"
+                                  onClick={() => retirer(eq, t)}
+                                  title="Retirer de l'équipe"
+                                  className={`${villeMismatch ? '' : 'ml-auto'} text-slate-400 hover:text-red-600 font-bold px-1`}
+                                >
+                                  ×
+                                </button>
                               )}
                             </div>
                           );
@@ -292,6 +485,12 @@ export default function EquipesPage() {
                       </div>
                     )}
                   </div>
+
+                  {comptesSeuls.length > 0 && (
+                    <p className="-mt-2 mb-4 text-[11px] text-slate-400">
+                      Compte(s) sans fiche employé : {comptesSeuls.map((c) => `${c.name} (${c.role})`).join(', ')}
+                    </p>
+                  )}
 
                   {/* Matériel réel (module Matériel) */}
                   {eqMateriels.length > 0 && (
@@ -309,27 +508,9 @@ export default function EquipesPage() {
                     </div>
                   )}
 
-                  {/* Stats grid */}
-                  <div className="grid grid-cols-3 gap-2 mb-4">
-                    <div className="text-center bg-green-50 rounded-lg p-2">
-                      <div className="font-bold text-green-700 text-lg">{ok}</div>
-                      <div className="text-[10px] text-green-600 font-medium">OK</div>
-                    </div>
-                    <div className="text-center bg-red-50 rounded-lg p-2">
-                      <div className="font-bold text-red-700 text-lg">{nok}</div>
-                      <div className="text-[10px] text-red-600 font-medium">NON OK</div>
-                    </div>
-                    <div className="text-center bg-slate-50 rounded-lg p-2">
-                      <div className="font-bold text-slate-700 text-lg">{pend}</div>
-                      <div className="text-[10px] text-slate-500 font-medium">Restant</div>
-                    </div>
-                  </div>
-
-                  <ProgressBar value={pct} color={eq.color} />
-
                   {/* Zones */}
                   {(eq.zones ?? []).length > 0 && (
-                    <div className="mt-4">
+                    <div>
                       <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">
                         Zones Couvertes ({(eq.zones ?? []).length})
                       </p>
@@ -341,7 +522,6 @@ export default function EquipesPage() {
                     </div>
                   )}
 
-                  <p className="text-xs text-slate-400 mt-3">{eqSits.length} situations totales</p>
                 </div>
               </div>
             );
@@ -350,6 +530,7 @@ export default function EquipesPage() {
       )}
 
       <EquipeFormModal open={modalOpen} onClose={() => setModalOpen(false)} editing={editing} villeImposee={villePerimetre} />
+      <AjouterElementsModal equipe={ajoutPour} onClose={() => setAjoutPour(null)} villeImposee={villePerimetre} comptes={comptes} />
     </div>
   );
 }
