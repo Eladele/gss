@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '@/store/useAppStore';
-import { memeVille, usePerimetre } from '@/hooks/usePerimetre';
+import { memeVille, usePerimetre, villeEquipe } from '@/hooks/usePerimetre';
 import { ZoneChip, EmptyState, Modal, Button, Input, BtnEdit, BtnDelete, useToast } from '@/components/ui';
 import { ETAT_MATERIEL_LABELS, ETAT_MATERIEL_STYLES } from '@/data';
 import { fetchComptesEquipes } from '@/lib/supabaseService';
@@ -56,15 +56,26 @@ function EquipeFormModal({ open, onClose, editing, villeImposee }: { open: boole
     if (editing && choixChef) {
       setLoading(true);
       const chef = membres.find((m) => m.id === chefId);
-      await editEquipe(editing.id, { name: name.trim(), chefId: chef?.id ?? null, leader: chef?.name ?? '', color, ville: ville as Equipe['ville'] });
-      setLoading(false);
-      onClose();
+      try {
+        await editEquipe(editing.id, { name: name.trim(), chefId: chef?.id ?? null, leader: chef?.name ?? '', color, ville: ville as Equipe['ville'] });
+        onClose();
+      } catch (err) {
+        alert(err instanceof Error ? err.message : 'Échec de la modification');
+      } finally {
+        setLoading(false);
+      }
       return;
     }
     if (!leader.trim()) return;
     setLoading(true);
     if (editing) {
-      await editEquipe(editing.id, { name: name.trim(), leader: leader.trim(), color, ville: ville as Equipe['ville'] });
+      try {
+        await editEquipe(editing.id, { name: name.trim(), leader: leader.trim(), color, ville: ville as Equipe['ville'] });
+      } catch (err) {
+        alert(err instanceof Error ? err.message : 'Échec de la modification');
+        setLoading(false);
+        return;
+      }
     } else {
       await addEquipe({ name: name.trim(), leader: leader.trim(), color, zones: [], ville: ville as Equipe['ville'] });
     }
@@ -267,7 +278,7 @@ function AjouterElementsModal({
 
 export default function EquipesPage() {
   // superviseur régional : seulement les équipes de sa ville
-  const { equipes, ville: villePerimetre } = usePerimetre();
+  const { visibles: equipes, ville: villePerimetre } = usePerimetre();
   const vehicles = useAppStore((s) => s.vehicles);
   const employees = useAppStore((s) => s.employees);
   const materiels = useAppStore((s) => s.materiels);
@@ -355,8 +366,6 @@ export default function EquipesPage() {
               members.find((e) => (e.poste ?? '').toLowerCase().includes('chef')) ??
               null;
             const aCompte = (id: string) => comptes.some((c) => c.employeeId === id);
-            // comptes de l'équipe qui ne sont reliés à aucun employé de l'équipe
-            const comptesSeuls = comptes.filter((c) => c.teamId === eq.id && !members.some((m) => m.id === c.employeeId));
             const techniciens = members.filter((e) => e.id !== chef?.id);
 
             // Relation réelle Équipe ↔ Matériel, basée sur materiels.equipeNom
@@ -379,7 +388,7 @@ export default function EquipesPage() {
                     <div className="flex-1 min-w-0">
                       <div className="font-bold text-slate-800 capitalize truncate">{eq.name}</div>
                       <div className="text-xs text-slate-400">
-                        {chef ? chef.name : eq.leader} (Chef) · {eq.ville ?? 'Nouakchott'}
+                        {chef ? chef.name : eq.leader} (Chef) · {villeEquipe(eq)}
                         {!chef && <span className="text-amber-500"> · à confirmer (aucun employé "Chef d'équipe" trouvé)</span>}
                       </div>
                     </div>
@@ -485,12 +494,6 @@ export default function EquipesPage() {
                       </div>
                     )}
                   </div>
-
-                  {comptesSeuls.length > 0 && (
-                    <p className="-mt-2 mb-4 text-[11px] text-slate-400">
-                      Compte(s) sans fiche employé : {comptesSeuls.map((c) => `${c.name} (${c.role})`).join(', ')}
-                    </p>
-                  )}
 
                   {/* Matériel réel (module Matériel) */}
                   {eqMateriels.length > 0 && (

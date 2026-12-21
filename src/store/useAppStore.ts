@@ -580,8 +580,30 @@ export const useAppStore = create<AppState>()(
       },
 
       editEquipe: async (id, equipe) => {
-        await updateEquipe(id, equipe);
-        set((s) => ({ equipes: s.equipes.map((e) => (e.id === id ? { ...e, ...equipe } : e)) }));
+        try {
+          await updateEquipe(id, equipe);
+        } catch (err) {
+          get().addNotification('Équipe non modifiée', err instanceof Error ? err.message : 'Échec de la modification', 'nok');
+          throw err;
+        }
+        set((s) => {
+          const ancien = s.equipes.find((e) => e.id === id)?.name;
+          const nouveau = equipe.name;
+          const equipes = s.equipes.map((e) => (e.id === id ? { ...e, ...equipe } : e));
+          if (!ancien || !nouveau || ancien === nouveau) return { equipes };
+          // renommage : la base relie tout par team_id ; on met à jour les noms déjà chargés
+          const meme = (n?: string | null) => (n ?? '').trim().toLowerCase() === ancien.trim().toLowerCase();
+          const renomme = <T extends { equipeNom?: string }>(l: T[]) => l.map((o) => (meme(o.equipeNom) ? { ...o, equipeNom: nouveau } : o));
+          return {
+            equipes,
+            situations: s.situations.map((x) => (meme(x.equipe) ? { ...x, equipe: nouveau } : x)),
+            employees: s.employees.map((e) => (e.teamId === id || meme(e.equipeNom) ? { ...e, equipeNom: nouveau } : e)),
+            vehicles: renomme(s.vehicles),
+            materiels: renomme(s.materiels),
+            chantiers: renomme(s.chantiers),
+            user: s.user && (s.user.teamId === id || meme(s.user.teamName)) ? { ...s.user, teamName: nouveau } : s.user,
+          };
+        });
         get().addNotification('Équipe modifiée', `Les informations de l'équipe ont été mises à jour.`, 'ok');
       },
 

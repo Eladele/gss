@@ -299,8 +299,12 @@ export async function updateEquipe(id: string, patch: Partial<Equipe>): Promise<
   if (patch.chefId !== undefined) payload.chef_id = patch.chefId;
   else if (patch.leader !== undefined) payload.chef_id = await chefId(patch.leader, id);
   const { error } = await supabase.from('teams').update(payload).eq('id', id);
-  if (error) console.error('updateEquipe:', error);
   invalidateTeams();
+  if (error) {
+    console.error('updateEquipe:', error);
+    if (error.code === '23505') throw new Error(`Une autre équipe s'appelle déjà « ${patch.name} ».`);
+    throw new Error(error.message);
+  }
 }
 
 /**
