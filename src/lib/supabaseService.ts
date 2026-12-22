@@ -243,6 +243,15 @@ async function chefId(nom: string | undefined, teamId: string): Promise<string |
   return (ins.data?.id as string) ?? null;
 }
 
+/**
+ * Le chef devient membre de son équipe et n'est plus chef d'une autre (la base le fait aussi,
+ * supabase_equipe_membres.sql : ceci couvre les bases où le script n'est pas encore passé).
+ */
+async function placerChef(employeeId: string, teamId: string): Promise<void> {
+  await supabase.from('teams').update({ chef_id: null }).eq('chef_id', employeeId).neq('id', teamId);
+  await supabase.from('employees').update({ team_id: teamId }).eq('id', employeeId);
+}
+
 export async function fetchEquipes(): Promise<Equipe[]> {
   const { data, error } = await supabase.from('teams').select(EQUIPE_SELECT).order('name');
   if (error) {
@@ -252,7 +261,11 @@ export async function fetchEquipes(): Promise<Equipe[]> {
   return (data ?? []).map(mapEquipe);
 }
 
-export async function createEquipe(equipe: Partial<Equipe>): Promise<Equipe | null> {
+/**
+ * Crée une équipe. Chef : employé choisi (equipe.chefId), placé dans l'équipe ; à défaut, nom saisi.
+ * creerCompte : crée aussi le compte de connexion du chef (non si l'employé en a déjà un).
+ */
+export async function createEquipe(equipe: Partial<Equipe>, opts: { creerCompte?: boolean } = {}): Promise<Equipe | null> {
   const { data: newTeam, error } = await supabase
     .from('teams')
     .insert({
@@ -266,16 +279,20 @@ export async function createEquipe(equipe: Partial<Equipe>): Promise<Equipe | nu
 
   if (error) {
     console.error('createEquipe team error:', error);
-    return null;
+    if (error.code === '23505') throw new Error(`Une équipe s'appelle déjà « ${equipe.name} ».`);
+    throw new Error(error.message);
   }
   invalidateTeams();
-  const chef = await chefId(equipe.leader, newTeam.id);
-  if (chef) await supabase.from('teams').update({ chef_id: chef }).eq('id', newTeam.id);
+  const chef = equipe.chefId ?? (equipe.leader ? await chefId(equipe.leader, newTeam.id) : null);
+  if (chef) {
+    await placerChef(chef, newTeam.id);
+    await supabase.from('teams').update({ chef_id: chef }).eq('id', newTeam.id);
+  }
 
   // Create profile for the leader via Edge Function (service_role) —
   // the client no longer inserts into `profiles` directly, and each leader
   // gets a random temporary password instead of the old fixed 'chef2026'.
-  if (equipe.leader) {
+  if (equipe.leader && (opts.creerCompte ?? true)) {
     const { data: fnData, error: profileError } = await supabase.functions.invoke('create-team-leader', {
       body: { name: equipe.leader, team_id: newTeam.id },
     });
@@ -298,6 +315,7 @@ export async function updateEquipe(id: string, patch: Partial<Equipe>): Promise<
   // chef choisi parmi les employés (id) ; à défaut, nom saisi (employé créé s'il n'existe pas)
   if (patch.chefId !== undefined) payload.chef_id = patch.chefId;
   else if (patch.leader !== undefined) payload.chef_id = await chefId(patch.leader, id);
+  if (payload.chef_id) await placerChef(payload.chef_id as string, id);
   const { error } = await supabase.from('teams').update(payload).eq('id', id);
   invalidateTeams();
   if (error) {

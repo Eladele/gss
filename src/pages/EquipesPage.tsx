@@ -14,13 +14,29 @@ function membresDe(eq: Equipe, employees: Employee[]): Employee[] {
   return employees.filter((e) => (e.teamId !== undefined ? e.teamId === eq.id : (e.equipeNom ?? '').trim().toLowerCase() === nom));
 }
 
-function EquipeFormModal({ open, onClose, editing, villeImposee }: { open: boolean; onClose: () => void; editing: Equipe | null; villeImposee?: string }) {
+/** Employé dont le poste est « Chef d'équipe » (ou contient « chef ») */
+const estChef = (e: Employee) => /chef/i.test(e.poste ?? '');
+
+function EquipeFormModal({
+  open,
+  onClose,
+  editing,
+  villeImposee,
+  comptes,
+}: {
+  open: boolean;
+  onClose: () => void;
+  editing: Equipe | null;
+  villeImposee?: string;
+  comptes: CompteEquipe[];
+}) {
   const addEquipe = useAppStore((s) => s.addEquipe);
   const editEquipe = useAppStore((s) => s.editEquipe);
+  const equipes = useAppStore((s) => s.equipes);
   const [name, setName] = useState('');
   const employees = useAppStore((s) => s.employees);
-  const [leader, setLeader] = useState('');
   const [chefId, setChefId] = useState<string>('');
+  const [creerCompte, setCreerCompte] = useState(true);
   const [color, setColor] = useState('#1565C0');
   const [ville, setVille] = useState('Nouakchott');
   const [loading, setLoading] = useState(false);
@@ -31,56 +47,45 @@ function EquipeFormModal({ open, onClose, editing, villeImposee }: { open: boole
     setPrec({ editing, open, villeImposee });
     if (editing) {
       setName(editing.name);
-      setLeader(editing.leader);
       setChefId(editing.chefId ?? '');
       setColor(editing.color);
       setVille(villeImposee ?? editing.ville ?? 'Nouakchott');
     } else {
       setName('');
-      setLeader('');
       setChefId('');
+      setCreerCompte(true);
       setColor('#1565C0');
       setVille(villeImposee ?? 'Nouakchott');
     }
   }
 
-  // en modification : le chef se choisit parmi les éléments de l'équipe
+  // chef : employé actif, parmi les membres de l'équipe et les « Chef d'équipe » du module Employés
   const membres = editing ? membresDe(editing, employees) : [];
-  const choixChef = membres.length > 0;
+  const idsMembres = new Set(membres.map((m) => m.id));
+  const autresChefs = employees
+    .filter((e) => e.actif && estChef(e) && !idsMembres.has(e.id))
+    .filter((e) => !villeImposee || !e.ville || memeVille(e.ville, villeImposee))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const chef = employees.find((e) => e.id === chefId) ?? null;
+  const chefAilleurs = chef && chef.teamId && chef.teamId !== editing?.id ? equipes.find((q) => q.id === chef.teamId) : undefined;
+  const chefADejaCompte = !!chef && comptes.some((c) => c.employeeId === chef.id || (c.role === 'chef' && c.name.trim().toLowerCase() === chef.name.trim().toLowerCase()));
 
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    if (editing && choixChef) {
-      setLoading(true);
-      const chef = membres.find((m) => m.id === chefId);
-      try {
-        await editEquipe(editing.id, { name: name.trim(), chefId: chef?.id ?? null, leader: chef?.name ?? '', color, ville: ville as Equipe['ville'] });
-        onClose();
-      } catch (err) {
-        alert(err instanceof Error ? err.message : 'Échec de la modification');
-      } finally {
-        setLoading(false);
-      }
-      return;
-    }
-    if (!leader.trim()) return;
     setLoading(true);
-    if (editing) {
-      try {
-        await editEquipe(editing.id, { name: name.trim(), leader: leader.trim(), color, ville: ville as Equipe['ville'] });
-      } catch (err) {
-        alert(err instanceof Error ? err.message : 'Échec de la modification');
-        setLoading(false);
-        return;
-      }
-    } else {
-      await addEquipe({ name: name.trim(), leader: leader.trim(), color, zones: [], ville: ville as Equipe['ville'] });
+    try {
+      const champs = { name: name.trim(), chefId: chef?.id ?? null, leader: chef?.name ?? '', color, ville: ville as Equipe['ville'] };
+      if (editing) await editEquipe(editing.id, champs);
+      else await addEquipe({ ...champs, zones: [] }, { creerCompte: !!chef && creerCompte && !chefADejaCompte });
+      onClose();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Échec de l'enregistrement");
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-    onClose();
   };
 
   return (
@@ -92,26 +97,49 @@ function EquipeFormModal({ open, onClose, editing, villeImposee }: { open: boole
         </div>
         <div>
           <label className="text-xs font-semibold text-slate-500 block mb-1.5">Chef d'équipe</label>
-          {choixChef ? (
-            <select
-              value={chefId}
-              onChange={(e) => setChefId(e.target.value)}
-              className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
-            >
-              <option value="">— Aucun chef —</option>
-              {membres.map((m) => (
+          <select
+            value={chefId}
+            onChange={(e) => setChefId(e.target.value)}
+            className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+          >
+            <option value="">— Aucun chef pour l'instant —</option>
+            {membres.length > 0 && (
+              <optgroup label="Éléments de l'équipe">
+                {membres.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                    {m.poste ? ` · ${m.poste}` : ''}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <optgroup label="Chefs d'équipe (module Employés)">
+              {autresChefs.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
-                  {m.poste ? ` · ${m.poste}` : ''}
+                  {m.ville ? ` · ${m.ville}` : ''}
+                  {m.equipeNom ? ` · ${m.equipeNom}` : ' · sans équipe'}
                 </option>
               ))}
-            </select>
-          ) : (
-            <Input required value={leader} onChange={(e) => setLeader(e.target.value)} placeholder="Ex: Ahmed" />
+            </optgroup>
+          </select>
+          {autresChefs.length === 0 && membres.length === 0 && (
+            <p className="text-[10px] text-amber-600 mt-1">Aucun employé « Chef d'équipe » : renseignez ce poste sur sa fiche dans le module Employés.</p>
           )}
-          {choixChef && <p className="text-[10px] text-slate-400 mt-1">Choisi parmi les éléments de l'équipe.</p>}
-          {!editing && (
-            <p className="text-[10px] text-slate-400 mt-1">Un profil sera automatiquement créé pour le chef (mot de passe "chef2026").</p>
+          {chefAilleurs && (
+            <p className="text-[10px] text-amber-600 mt-1">
+              {chef?.name} quittera l'équipe « {chefAilleurs.name} »{chefAilleurs.chefId === chef?.id ? ' et n’en sera plus le chef' : ''}.
+            </p>
+          )}
+          {!editing && chef && (
+            chefADejaCompte ? (
+              <p className="text-[10px] text-slate-400 mt-1">{chef.name} a déjà un compte : aucun nouveau compte ne sera créé.</p>
+            ) : (
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-600 mt-1.5 cursor-pointer">
+                <input type="checkbox" checked={creerCompte} onChange={(e) => setCreerCompte(e.target.checked)} />
+                Créer un compte de connexion pour {chef.name} (mot de passe temporaire affiché une fois)
+              </label>
+            )
           )}
         </div>
         <div className="grid grid-cols-2 gap-3">
@@ -532,7 +560,7 @@ export default function EquipesPage() {
         </div>
       )}
 
-      <EquipeFormModal open={modalOpen} onClose={() => setModalOpen(false)} editing={editing} villeImposee={villePerimetre} />
+      <EquipeFormModal open={modalOpen} onClose={() => setModalOpen(false)} editing={editing} villeImposee={villePerimetre} comptes={comptes} />
       <AjouterElementsModal equipe={ajoutPour} onClose={() => setAjoutPour(null)} villeImposee={villePerimetre} comptes={comptes} />
     </div>
   );

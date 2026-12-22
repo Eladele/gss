@@ -142,7 +142,7 @@ interface AppState {
   markNotifRead: (id: number) => void;
   markAllRead: () => void;
   // Equipes
-  addEquipe: (equipe: Partial<Equipe>) => Promise<void>;
+  addEquipe: (equipe: Partial<Equipe>, opts?: { creerCompte?: boolean }) => Promise<void>;
   editEquipe: (id: string, equipe: Partial<Equipe>) => Promise<void>;
   removeEquipe: (id: string) => Promise<void>;
   /** ajoute des employés à une équipe (teamId) ou les en retire (null) */
@@ -571,10 +571,14 @@ export const useAppStore = create<AppState>()(
           notifications: s.notifications.map((n) => ({ ...n, read: true })),
         })),
 
-      addEquipe: async (equipe) => {
-        const newEquipe = await createEquipe(equipe);
+      addEquipe: async (equipe, opts) => {
+        const newEquipe = await createEquipe(equipe, opts);
         if (newEquipe) {
-          set((s) => ({ equipes: [...s.equipes, newEquipe] }));
+          set((s) => ({
+            // le chef quitte son ancienne équipe (et n'y est plus chef)
+            equipes: [...s.equipes.map((q) => (newEquipe.chefId && q.chefId === newEquipe.chefId ? { ...q, chefId: null } : q)), newEquipe],
+            employees: s.employees.map((e) => (e.id === newEquipe.chefId ? { ...e, teamId: newEquipe.id, equipeNom: newEquipe.name } : e)),
+          }));
           get().addNotification('Équipe créée', `L'équipe ${newEquipe.name} a été créée.`, 'ok');
         }
       },
@@ -589,15 +593,22 @@ export const useAppStore = create<AppState>()(
         set((s) => {
           const ancien = s.equipes.find((e) => e.id === id)?.name;
           const nouveau = equipe.name;
-          const equipes = s.equipes.map((e) => (e.id === id ? { ...e, ...equipe } : e));
-          if (!ancien || !nouveau || ancien === nouveau) return { equipes };
+          const nomEquipe = nouveau ?? ancien ?? '';
+          const chefEntre = !!equipe.chefId && s.employees.some((e) => e.id === equipe.chefId && e.teamId !== id);
+          const equipes = s.equipes.map((e) =>
+            e.id === id ? { ...e, ...equipe } : chefEntre && e.chefId === equipe.chefId ? { ...e, chefId: null } : e,
+          );
+          const employeesChef = chefEntre
+            ? s.employees.map((e) => (e.id === equipe.chefId ? { ...e, teamId: id, equipeNom: nomEquipe } : e))
+            : s.employees;
+          if (!ancien || !nouveau || ancien === nouveau) return { equipes, employees: employeesChef };
           // renommage : la base relie tout par team_id ; on met à jour les noms déjà chargés
           const meme = (n?: string | null) => (n ?? '').trim().toLowerCase() === ancien.trim().toLowerCase();
           const renomme = <T extends { equipeNom?: string }>(l: T[]) => l.map((o) => (meme(o.equipeNom) ? { ...o, equipeNom: nouveau } : o));
           return {
             equipes,
             situations: s.situations.map((x) => (meme(x.equipe) ? { ...x, equipe: nouveau } : x)),
-            employees: s.employees.map((e) => (e.teamId === id || meme(e.equipeNom) ? { ...e, equipeNom: nouveau } : e)),
+            employees: employeesChef.map((e) => (e.teamId === id || meme(e.equipeNom) ? { ...e, equipeNom: nouveau } : e)),
             vehicles: renomme(s.vehicles),
             materiels: renomme(s.materiels),
             chantiers: renomme(s.chantiers),
