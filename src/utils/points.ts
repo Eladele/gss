@@ -75,8 +75,8 @@ export function appliquerBareme(b: Bareme) {
  *   • non fait : 0 ;
  *   • fiche reçue par l'équipe alors que le délai officiel était déjà dépassé (prioritaire, pas sa
  *     faute) et faite avant l'échéance de l'équipe (22 h) : barème « dans le délai » — installation
- *     comme en 48 h (1 pt, 1,5 avec poteau), dérangement 0,5. Faite après son échéance : barème
- *     normal depuis « OT reçu le » (retard).
+ *     comme en 48 h (1 pt, 1,5 avec poteau), dérangement 0,5. Faite après son échéance : seuls les
+ *     jours de retard de CETTE équipe comptent, pas ceux de l'équipe qui avait la fiche avant.
  */
 export const BAREME_OT: BaremeOT = { ...BAREME_OT_DEFAUT };
 
@@ -240,9 +240,10 @@ export function delaiOT(
   // barème depuis « OT reçu le » (voir BAREME_OT)
   const joursOfficiels = joursOuvres(recuLe, fin);
   // reçue déjà hors délai officiel (pas la faute de l'équipe) et faite avant SON échéance de 22 h :
-  // barème « dans le délai » (installation 48 h = 1, 1,5 avec poteau ; dérangement 0,5), jamais négatif
-  const pasSaFaute = ot.statut === 'fait' && prioritaire && dansLesTemps;
-  const joursPoints = pasSaFaute ? Math.min(joursOfficiels, seuilJours(ot.nature)) : joursOfficiels;
+  // barème « dans le délai » (installation 48 h = 1, 1,5 avec poteau ; dérangement 0,5), jamais négatif.
+  // Faite après son échéance : délai + ses propres jours de retard (le retard d'avant n'est pas le sien)
+  const retardEquipe = dansLesTemps ? 0 : Math.max(1, joursOuvres(ech, fin));
+  const joursPoints = ot.statut === 'fait' && prioritaire ? Math.min(joursOfficiels, seuilJours(ot.nature) + retardEquipe) : joursOfficiels;
   const cable = ot.statut === 'fait' && !ot.doublonCable ? typeCable(ot.motif) : null;
   const base = ot.statut === 'fait' ? pointsFaite(ot.nature, joursPoints, (ot.poteaux ?? 0) > 0) : ot.statut === 'non_fait' ? POINTS.nonFait : 0;
   const reseau = ot.statut === 'fait' && !typeCable(ot.motif) && estMotifReseau(ot.motif);

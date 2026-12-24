@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CalendarClock, CalendarDays, ChevronDown, Clock, Copy, FileUp, Flame, MapPin, MessageCircle, MessageSquare, Pin, RotateCcw, Search, Send, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowRightLeft, CalendarClock, CalendarDays, ChevronDown, Clock, Copy, FileUp, Flame, MapPin, MessageCircle, MessageSquare, Pin, RotateCcw, Search, Send, Trash2, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { Button, Card, Modal, Select, useToast } from '@/components/ui';
 import { ZONE_EQUIPE_MAP } from '@/data';
@@ -713,6 +713,24 @@ export default function DistributionPage() {
       .map(([e, l]) => [e, [...l].sort((a, b) => rang(a) - rang(b) || delaiOT(a).echeance.localeCompare(delaiOT(b).echeance))] as const)
       .sort(([a], [b]) => a.localeCompare(b));
   }, [ouvertesF]);
+  // ─── Fiches en cours à réaffecter : cocher / décocher une fiche, ou toute une zone d'un coup ───
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [cibleSel, setCibleSel] = useState('');
+  const zoneDe = (o: ProgrammeOT) => o.zone?.trim() || 'Sans zone';
+  const choisies = useMemo(() => ouvertesF.filter((o) => sel.has(o.id)), [ouvertesF, sel]);
+  const zonesOuvertes = useMemo(() => {
+    const m = new Map<string, ProgrammeOT[]>();
+    ouvertesF.forEach((o) => m.set(zoneDe(o), [...(m.get(zoneDe(o)) ?? []), o]));
+    return [...m.entries()].sort(([a], [b]) => a.localeCompare(b));
+  }, [ouvertesF]);
+  /** Coche toutes les fiches de la liste, ou les décoche si elles le sont déjà toutes */
+  const basculerFiches = (liste: ProgrammeOT[]) =>
+    setSel((cur) => {
+      const n = new Set(cur);
+      const toutes = liste.every((o) => n.has(o.id));
+      liste.forEach((o) => (toutes ? n.delete(o.id) : n.add(o.id)));
+      return n;
+    });
   // le jour choisi : seulement ce qui n'est ni épinglé en haut (en cours) ni en bas (non faites à renvoyer)
   const faitesDuJour = useMemo(() => histF.filter((o) => !ouvertesIds.has(o.id) && !nonFaitesIds.has(o.id)), [histF, ouvertesIds, nonFaitesIds]);
 
@@ -930,7 +948,16 @@ export default function DistributionPage() {
   const ficheSuivi = (o: ProgrammeOT, showDate = false) => {
     const d = delaiOT(o);
     return (
-    <div key={o.id} className={`flex items-start gap-3 px-4 py-2.5 border-b border-slate-100 last:border-0 ${o.isUrgent ? 'bg-orange-50/25' : ''}`}>
+    <div key={o.id} className={`flex items-start gap-3 px-4 py-2.5 border-b border-slate-100 last:border-0 ${sel.has(o.id) ? 'bg-blue-50/70' : o.isUrgent ? 'bg-orange-50/25' : ''}`}>
+      {o.statut === 'a_faire' && ouvertesIds.has(o.id) && (
+        <input
+          type="checkbox"
+          className="mt-1.5 shrink-0"
+          aria-label={`Choisir ${ligneLabel(o)}`}
+          checked={sel.has(o.id)}
+          onChange={() => basculerFiches([o])}
+        />
+      )}
       <div className="min-w-0 flex-1 flex flex-col gap-1">
         <div className="flex">
           <RowCells o={o} prioritaire={o.statut === 'a_faire' && d.prioritaire} isUrgent={o.isUrgent} />
@@ -1617,10 +1644,77 @@ export default function DistributionPage() {
                 )}
               </p>
               <p className="text-xs text-sky-800/80">
-                Épinglées ici quel que soit le jour affiché : urgentes et en retard d’abord. Réaffectez-les, retardez-les ou laissez-les à l’équipe (
-                {fmtPts(POINTS.penalites.non_traitee)} {motPoint(POINTS.penalites.non_traitee)} à chaque contrôle de 22 h après l’échéance).
+                Épinglées ici quel que soit le jour affiché : urgentes et en retard d’abord. Cochez des fiches (ou une zone entière, puis décochez celles à garder)
+                pour les réaffecter ensemble, retardez-les ou laissez-les à l’équipe ({fmtPts(POINTS.penalites.non_traitee)} {motPoint(POINTS.penalites.non_traitee)} à
+                chaque contrôle de 22 h après l’échéance).
               </p>
             </div>
+            {zonesOuvertes.length > 0 && (
+              <div className="px-4 py-2 border-b border-sky-100 flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="font-semibold text-slate-600 flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5" /> Choisir une zone :
+                </span>
+                {zonesOuvertes.map(([zone, l]) => {
+                  const nb = l.filter((o) => sel.has(o.id)).length;
+                  return (
+                    <button
+                      key={zone}
+                      type="button"
+                      onClick={() => basculerFiches(l)}
+                      aria-pressed={nb === l.length}
+                      title={nb === l.length ? 'Décocher toute la zone' : 'Cocher toutes les fiches en cours de la zone'}
+                      className={`font-mono font-bold px-2.5 py-1 rounded-full border ${
+                        nb === l.length ? 'bg-blue-700 border-blue-700 text-white' : nb > 0 ? 'bg-blue-50 border-blue-300 text-blue-800' : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {zone} · {nb > 0 && nb < l.length ? `${nb}/` : ''}
+                      {l.length}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {choisies.length > 0 && (
+              <div className="sticky top-14 z-20 flex flex-wrap items-center gap-2 border-b border-blue-200 bg-blue-50/95 backdrop-blur px-4 py-2 shadow-sm">
+                <span className="text-xs font-bold text-blue-900">
+                  {choisies.length} fiche{choisies.length > 1 ? 's' : ''} choisie{choisies.length > 1 ? 's' : ''}
+                </span>
+                <Select aria-label="Équipe de destination" className="!py-1 !text-xs" value={cibleSel} onChange={(e) => setCibleSel(e.target.value)}>
+                  <option value="">— Réaffecter à… —</option>
+                  {equipeNames.map((nm) => (
+                    <option key={nm} value={nm}>
+                      {nm}
+                    </option>
+                  ))}
+                </Select>
+                <Button
+                  size="sm"
+                  icon={<ArrowRightLeft className="w-3.5 h-3.5" />}
+                  disabled={!cibleSel || choisies.every((o) => o.equipe === cibleSel)}
+                  onClick={() => {
+                    const aEnvoyer = choisies.filter((o) => o.equipe !== cibleSel);
+                    const de = [...new Set(aEnvoyer.map((o) => o.equipe || '—'))].join(', ');
+                    setConfirmation({
+                      titre: 'Réaffecter les fiches choisies ?',
+                      texte: `${aEnvoyer.length} fiche${aEnvoyer.length > 1 ? 's' : ''} de ${de} vers ${cibleSel}${
+                        aEnvoyer.length < choisies.length ? ` (${choisies.length - aEnvoyer.length} déjà chez ${cibleSel}, ignorée${choisies.length - aEnvoyer.length > 1 ? 's' : ''})` : ''
+                      }. Pas de pénalité : la nouvelle équipe repart avec sa propre échéance.`,
+                      bouton: `Réaffecter à ${cibleSel}`,
+                      action: async () => {
+                        await toutReaffecter(aEnvoyer, cibleSel);
+                        setSel(new Set());
+                        setCibleSel('');
+                      },
+                    });
+                  }}
+                >
+                  Réaffecter
+                </Button>
+                <button type="button" onClick={() => setSel(new Set())} className="ml-auto p-1 rounded-full text-blue-700 hover:bg-blue-100" aria-label="Vider la sélection">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
             {ouvertesGroups.map(([equipe, list]) => {
               const cle = `ec:${equipe}`;
               const ouvert = !fermees.has(cle);
@@ -1628,6 +1722,12 @@ export default function DistributionPage() {
               return (
                 <div key={cle}>
                   <div className="px-4 py-2 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      aria-label={`Choisir les fiches en cours de ${equipe || 'Sans équipe'}`}
+                      checked={list.every((o) => sel.has(o.id))}
+                      onChange={() => basculerFiches(list)}
+                    />
                     <button type="button" onClick={() => basculerEquipe(cle)} aria-expanded={ouvert} className="flex items-center gap-2 text-left">
                       <span className="w-2.5 h-2.5 rounded-full" style={{ background: colorOf(equipe) }} />
                       <b className="text-slate-800">{equipe || 'Sans équipe'}</b>

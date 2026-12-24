@@ -11,7 +11,7 @@ import {
   optionsParDefaut,
   type OptionsExport,
 } from '@/utils/exportAvancement';
-import { COLONNES_JOURNAL, type CableSegment, type DesignZone, type JourAvancement } from '@/utils/designZone';
+import { COLONNES_JOURNAL, completerJournal, type CableSegment, type DesignZone, type JourAvancement } from '@/utils/designZone';
 import { errMsg } from '@/utils';
 import type { Chantier } from '@/types';
 
@@ -56,6 +56,7 @@ export function ExportAvancement({ chantier, donnees, onClose }: { chantier: Cha
   const [d, setD] = useState<Donnees | null>(donnees ?? null);
   const [o, setO] = useState<OptionsExport | null>(null);
   const [defaut, setDefaut] = useState<OptionsExport | null>(null);
+  const [ajoutes, setAjoutes] = useState({ mpo: 0, distribution: 0 });
   const [busy, setBusy] = useState(false);
   const [erreur, setErreur] = useState('');
 
@@ -71,9 +72,12 @@ export function ExportAvancement({ chantier, donnees, onClose }: { chantier: Cha
     charger
       .then((x) => {
         if (!actif) return;
-        const base = optionsParDefaut(chantier, x.design, x.jours);
+        // câbles posés absents du journal (cochés sans l'ajouter, ou saisis dans la fiche du chantier)
+        const complet = completerJournal(x.jours, x.cables, { mpoM: chantier.cableMpoPoseM, distributionM: chantier.cableDistributionPoseM });
+        const base = optionsParDefaut(chantier, x.design, complet.jours);
         const g = lireReglages(chantier.id);
-        setD(x);
+        setD({ ...x, jours: complet.jours });
+        setAjoutes({ mpo: complet.mpoAjouteM, distribution: complet.distributionAjouteM });
         setDefaut(base);
         setO(g ? { ...base, ...g, prevus: { ...base.prevus, ...(g.prevus ?? {}) } } : base);
       })
@@ -111,6 +115,13 @@ export function ExportAvancement({ chantier, donnees, onClose }: { chantier: Cha
             Le fichier garde toujours la même forme : une ligne par jour de la date de début à la date de fin, même les jours
             sans travaux, puis Totale et Taux d’avancement.
           </p>
+          {(ajoutes.mpo > 0 || ajoutes.distribution > 0) && (
+            <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              Câbles posés absents du journal, ajoutés au fichier :{' '}
+              {[ajoutes.mpo > 0 && `MPO ${ajoutes.mpo} m`, ajoutes.distribution > 0 && `distribution ${ajoutes.distribution} m`].filter(Boolean).join(' · ')}. Ils
+              sont mis à leur date de pose, ou au dernier jour connu si la date manque.
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <label className="text-xs font-semibold text-slate-600">
               Date de début

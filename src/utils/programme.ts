@@ -175,6 +175,13 @@ export const MOTIF_PENALITE = {
   faux_ok: 'Faux OK (fiche marquée Fait à tort)',
 } as const;
 
+/** Équipe excusée un jour (mêmes codes que la base, table equipes_excusees) ; le motif est facultatif */
+export const MOTIFS_EXCUSE = {
+  voiture_en_panne: 'Voiture en panne',
+  chef_malade: 'Chef d’équipe malade',
+  manque_materiel: 'Manque de matériel',
+} as const;
+
 /** Motifs du faux OK — liste fixe (mêmes codes que la base, fonction libelle_faux_ok) */
 export const MOTIFS_FAUX_OK = [
   { code: 'client_non_raccorde', label: 'Client non raccordé' },

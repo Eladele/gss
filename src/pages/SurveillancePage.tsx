@@ -18,9 +18,17 @@ import {
   reassign,
   redistribuer,
   marquerDecharge,
+  annulerExcuseEquipe,
+  excuserEquipe,
+  fetchCloturesAVerifier,
+  fetchEquipesExcusees,
   type ClotureArchivee,
+  type EquipeExcusee,
+  type MotifExcuse,
 } from '@/lib/programmeService';
 import { ProgrammeJourEquipes } from '@/components/programme/ProgrammeJourEquipes';
+import { CloturesAVerifier } from '@/components/programme/CloturesAVerifier';
+import { EquipesExcusees } from '@/components/programme/EquipesExcusees';
 import { ReclamationsPanel } from '@/components/programme/Reclamation';
 import { DechargeToggle } from '@/components/programme/DechargeToggle';
 import { ImportDecharges } from '@/components/programme/ImportDecharges';
@@ -45,7 +53,7 @@ import {
 } from '@/utils/surveillance';
 import { downloadWorkbookBuffer } from '@/utils/stats';
 import { errMsg } from '@/utils';
-import { Penalite, ProgrammeOT } from '@/types';
+import { ClotureAVerifier, Penalite, ProgrammeOT } from '@/types';
 
 const GRANULARITES: { id: Granularite; label: string }[] = [
   { id: 'jour', label: 'Jour' },
@@ -121,6 +129,7 @@ export default function SurveillancePage() {
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<string | null>(null);
   const [reclamations, setReclamations] = useState<ReclamationFauxOk[]>([]);
+  const [aVerifier, setAVerifier] = useState<ClotureAVerifier[]>([]);
   const [version, setVersion] = useState(0); // recharger après une action
   const [importDecharges, setImportDecharges] = useState(false);
 
@@ -137,7 +146,10 @@ export default function SurveillancePage() {
   useEffect(() => {
     let vivant = true;
     const charger = () => {
-      if (peutSignaler) fetchReclamations().then((r) => vivant && setReclamations(r), () => undefined);
+      if (peutSignaler) {
+        fetchReclamations().then((r) => vivant && setReclamations(r), () => undefined);
+        fetchCloturesAVerifier().then((r) => vivant && setAVerifier(r.filter(ficheOk)), () => undefined);
+      }
       return Promise.all([fetchSurveillance(depuis, fin), fetchPenalites(depuis, fin), fetchHistoriquePeriode(depuis, fin)])
         .then(async ([o, p, h]) => {
           // fiches renvoyées puis refaites après la période : rechargées pour garder leur « non fait »
@@ -162,7 +174,41 @@ export default function SurveillancePage() {
     };
   }, [depuis, fin, peutSignaler, version, ficheOk, equipeOk]);
 
-  const fauxOk = async (o: ProgrammeOT, motif: MotifFauxOk, note: string) => {
+  // équipes excusées du jour choisi (vue « Jour ») : pas de pénalité
+  const [excuses, setExcuses] = useState<EquipeExcusee[]>([]);
+  useEffect(() => {
+    if (g !== 'jour') return;
+    let vivant = true;
+    fetchEquipesExcusees(debut).then(
+      (l) => vivant && setExcuses(l.filter((x) => equipeOk(x.equipe))),
+      (e) => vivant && setError(errMsg(e)),
+    );
+    return () => {
+      vivant = false;
+    };
+  }, [g, debut, version, equipeOk]);
+  const excuser = async (equipe: string, motif: MotifExcuse | '') => {
+    try {
+      const n = await excuserEquipe(equipe, debut, motif, user);
+      showToast(`${equipe} excusée le ${jourCourt(debut)}${n ? ` — ${n} pénalité${n > 1 ? 's' : ''} retirée${n > 1 ? 's' : ''}` : ' : pas de pénalité ce jour-là'}`, 'success');
+      setVersion((v) => v + 1);
+    } catch (e) {
+      showToast(errMsg(e), 'error');
+      throw e;
+    }
+  };
+  const annulerExcuse = async (x: EquipeExcusee) => {
+    try {
+      const n = await annulerExcuseEquipe(x.id, user);
+      showToast(`${x.equipe} : excuse annulée${n ? ` — ${n} pénalité${n > 1 ? 's' : ''} remise${n > 1 ? 's' : ''}` : ''}`, 'info');
+      setVersion((v) => v + 1);
+    } catch (e) {
+      showToast(errMsg(e), 'error');
+      throw e;
+    }
+  };
+
+  const fauxOk = async (o: { id: string; equipe: string; fgp: string; typeLigne: string }, motif: MotifFauxOk, note: string) => {
     try {
       await signalerFauxOk(o.id, user, motif, note);
       showToast(`${ligneLabel(o)} : faux OK (${libelleFauxOk(motif, note)}) — ${fmtPts(POINTS.penalites.faux_ok)} pt pour ${o.equipe}, fiche rouverte`, 'warning');
@@ -760,6 +806,19 @@ export default function SurveillancePage() {
       {error && <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
 
       {peutSignaler && <ReclamationsPanel reclamations={reclamations} onTraiter={traiter} />}
+
+      {peutSignaler && <CloturesAVerifier clotures={aVerifier} onFauxOk={fauxOk} />}
+
+      {g === 'jour' && (
+        <EquipesExcusees
+          jour={debut}
+          excuses={excuses.filter((x) => x.jour === debut)}
+          equipeNames={equipes.map((e) => e.name)}
+          peutModifier={peutSignaler}
+          onExcuser={excuser}
+          onAnnuler={annulerExcuse}
+        />
+      )}
 
       {/* Chiffres de la période */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">

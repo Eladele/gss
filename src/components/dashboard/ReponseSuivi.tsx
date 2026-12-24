@@ -1,7 +1,7 @@
 // Réponse au « Suivi quotidien » : on choisit le fichier reçu, l'application lit les fiches GSS de
-// chaque FGP et rend le même fichier rempli (date prévue, réponse, commentaire) avec le détail :
-// état dans GSS (en cours, en attente, faite, non faite), passages « non fait » et leurs motifs.
-// Les équipes n'apparaissent pas dans le fichier rendu.
+// chaque FGP et rend le même fichier rempli avec les réponses seulement (date prévue, réponse,
+// commentaire) : pas de colonne ni d'onglet en plus, les chiffres déjà dans le fichier ne sont pas
+// répétés. Le détail (état dans GSS, motifs) reste visible ici à l'écran. Les équipes n'apparaissent pas.
 import { useState } from 'react';
 import { FileSpreadsheet, Upload } from 'lucide-react';
 import type ExcelJS from 'exceljs';
@@ -71,7 +71,7 @@ export default function ReponseSuivi({ onClose }: { onClose: () => void }) {
       setRes(r);
       setDechargesLues(d.dechargesLues);
       setRdop(fichesR);
-      setLignesR(lignesRdop(classeur).map((l) => ({ ...l, ...repondreRdop(l, l.fgp ? (fichesR.get(cleFgp(l.fgp)) ?? []) : []) })));
+      setLignesR(lignesRdop(classeur).map((l) => ({ ...l, ...repondreRdop(l, l.fgp ? (fichesR.get(cleFgp(l.fgp)) ?? []) : [], aujourdhui()) })));
     } catch (e) {
       showToast(errMsg(e, 'Fichier illisible'), 'error');
     } finally {
@@ -102,10 +102,11 @@ export default function ReponseSuivi({ onClose }: { onClose: () => void }) {
     <Modal open onClose={onClose} title="Répondre au suivi quotidien" size="xl">
       <div className="space-y-4">
         <p className="text-xs text-slate-500">
-          Choisissez le fichier « Suivi quotidien » reçu. Pour chaque FGP, GSS remplit la date prévue, la réponse et le commentaire,
-          et ajoute à droite l’état dans GSS (en cours, en attente, faite, non faite) et chaque fiche GSS à part (date du message,
-          état, mise en service, décharge, motifs « non fait »), plus les onglets « Fiches GSS » et « Motifs GSS ». L’onglet RDOP
-          est répondu ligne par ligne. Les équipes n’apparaissent pas. Les réponses déjà écrites dans le fichier sont gardées.
+          Choisissez le fichier « Suivi quotidien » reçu. Pour chaque FGP, GSS remplit la date prévue, la réponse et le commentaire ;
+          l’onglet RDOP est répondu ligne par ligne. Le fichier rendu contient seulement ces réponses : rien n’est ajouté, les
+          chiffres déjà présents ne sont pas répétés, et les équipes n’apparaissent pas. Les réponses déjà écrites sont gardées.
+          Un dérangement sans fiche GSS ces 3 derniers jours est signalé « pas dans les fiches GSS » (peut-être un câble distribution
+          coupé) : sa fiche ancienne n’est pas reprise. Le détail de chaque fiche reste visible ci-dessous, à l’écran.
         </p>
         <label className="flex items-center gap-2 cursor-pointer">
           <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold hover:bg-slate-50">

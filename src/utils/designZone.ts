@@ -415,6 +415,53 @@ export function totauxJournal(jours: JourAvancement[]): Omit<JourAvancement, 'id
   return t;
 }
 
+/**
+ * Journal complété avec les câbles posés qui n'y sont pas : cochés « posé » sans être ajoutés au
+ * journal, ou saisis dans la fiche du chantier (totaux). Seuls les mètres qui manquent au total
+ * sont ajoutés (jamais comptés deux fois) : à la date de pose des câbles, sinon au dernier jour connu.
+ */
+export function completerJournal(
+  jours: JourAvancement[],
+  cables: CableSegment[],
+  totaux: { mpoM: number; distributionM: number },
+  aujourdhui = new Date().toISOString().slice(0, 10),
+): { jours: JourAvancement[]; mpoAjouteM: number; distributionAjouteM: number } {
+  const parJour = new Map(jours.map((j) => [j.jour, { ...j }]));
+  const dates = [...parJour.keys(), ...cables.flatMap((c) => (c.pose && c.poseLe ? [c.poseLe.slice(0, 10)] : []))].sort();
+  const dernier = dates[dates.length - 1] ?? aujourdhui;
+  const completer = (nature: NatureCable, cle: 'cableMpoM' | 'cableDistributionM', totalChantier: number) => {
+    const ajouter = (jour: string, m: number) => {
+      const j = parJour.get(jour) ?? jourVide(jour);
+      j[cle] += m;
+      parJour.set(jour, j);
+    };
+    const poses = new Map<string, number>();
+    let totalPoses = 0;
+    for (const c of cables) {
+      if (c.nature !== nature || !c.pose) continue;
+      const jour = c.poseLe?.slice(0, 10) ?? dernier;
+      poses.set(jour, (poses.get(jour) ?? 0) + (c.cableM ?? 0));
+      totalPoses += c.cableM ?? 0;
+    }
+    const totalJournal = jours.reduce((s, j) => s + (Number(j[cle]) || 0), 0);
+    const ajoute = Math.max(0, Math.max(totalPoses, totalChantier || 0) - totalJournal);
+    let manqueCables = Math.max(0, totalPoses - totalJournal);
+    let reste = ajoute;
+    for (const [jour, m] of [...poses].sort(([a], [b]) => a.localeCompare(b))) {
+      const x = Math.min(manqueCables, Math.max(0, m - (parJour.get(jour)?.[cle] ?? 0)));
+      if (x <= 0) continue;
+      ajouter(jour, x);
+      manqueCables -= x;
+      reste -= x;
+    }
+    if (reste > 0) ajouter(dernier, reste);
+    return ajoute;
+  };
+  const mpoAjouteM = completer('mpo', 'cableMpoM', totaux.mpoM);
+  const distributionAjouteM = completer('distribution', 'cableDistributionM', totaux.distributionM);
+  return { jours: [...parJour.values()].sort((a, b) => a.jour.localeCompare(b.jour)), mpoAjouteM, distributionAjouteM };
+}
+
 // ─── Nombre de câbles par longueur ───────────────────────────────────────────
 export interface LigneLongueur {
   longueurM: number | null; // null : longueur de câble non lue

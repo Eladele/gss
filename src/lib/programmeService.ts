@@ -1,7 +1,7 @@
 import { supabase } from './supabase';
 import type { ClotureAVerifier, OtStatut, Penalite, ProgrammeOT } from '@/types';
 import type { ParsedOT } from '@/utils/otPdf';
-import { disDuMotifCst, poteauxBesoin, zoneDuDis, type MotifFauxOk } from '@/utils/programme';
+import { disDuMotifCst, poteauxBesoin, zoneDuDis, type MOTIFS_EXCUSE, type MotifFauxOk } from '@/utils/programme';
 import { normOnt, teamIdFor, teamIdsFor, upsertLignes, upsertOnts, type LigneRefusee } from './refs';
 
 // Les fiches OT du programme sont des situations dont `numero_ot` est renseigné.
@@ -1094,6 +1094,54 @@ export async function fetchCloturesAVerifier(): Promise<ClotureAVerifier[]> {
 export async function annulerPenalite(id: string): Promise<void> {
   const { error } = await supabase.from('penalites').delete().eq('id', id);
   if (error) throw dbError(error, 'Annulation impossible');
+}
+
+// ─── Équipes excusées un jour (supabase_equipes_excusees.sql) ─────────────────
+export type MotifExcuse = keyof typeof MOTIFS_EXCUSE;
+export interface EquipeExcusee {
+  id: string;
+  equipe: string;
+  jour: string; // YYYY-MM-DD
+  motif: MotifExcuse | null; // null : sans motif
+  nbRetirees: number; // pénalités retirées, remises si l'excuse est annulée
+}
+
+const erreurExcuse = (error: { code?: string; message?: string }, defaut: string) =>
+  error.code === 'PGRST202' || error.code === '42883'
+    ? new Error('Les équipes excusées ne sont pas encore installées (exécuter supabase_equipes_excusees.sql).')
+    : dbError(error, defaut);
+
+export async function fetchEquipesExcusees(jour: string): Promise<EquipeExcusee[]> {
+  const { data, error } = await supabase.from('equipes_excusees').select('id, jour, motif, penalites_retirees, teams(name)').eq('jour', jour);
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205') return []; // SQL pas encore exécuté
+    throw dbError(error, 'Chargement des équipes excusées impossible');
+  }
+  return (data ?? [])
+    .map((r) => ({
+      id: r.id as string,
+      equipe: (r.teams as unknown as { name: string } | null)?.name ?? '',
+      jour: r.jour as string,
+      motif: r.motif as MotifExcuse | null,
+      nbRetirees: Array.isArray(r.penalites_retirees) ? r.penalites_retirees.length : 0,
+    }))
+    .sort((a, b) => a.equipe.localeCompare(b.equipe));
+}
+
+/** Aucune pénalité pour l'équipe ce jour-là ; renvoie le nombre de pénalités déjà données et retirées */
+export async function excuserEquipe(equipe: string, jour: string, motif: MotifExcuse | '', par: Par): Promise<number> {
+  const teamId = await teamIdFor(equipe);
+  if (!teamId) throw new Error(`Équipe « ${equipe} » introuvable`);
+  const { data, error } = await supabase.rpc('excuser_equipe', { p_team: teamId, p_jour: jour, p_motif: motif || null, p_par: par.id });
+  if (error) throw erreurExcuse(error, 'Marquage impossible');
+  return Number(data) || 0;
+}
+
+/** Annule l'excuse ; renvoie le nombre de pénalités remises */
+export async function annulerExcuseEquipe(id: string, par: Par): Promise<number> {
+  const { data, error } = await supabase.rpc('annuler_excuse_equipe', { p_id: id, p_par: par.id });
+  if (error) throw erreurExcuse(error, 'Annulation impossible');
+  return Number(data) || 0;
 }
 
 /** Contrôle les jours ouvrés passés qui ne l'ont pas été (si la tâche de 22 h n'a pas tourné) */

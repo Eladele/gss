@@ -1,8 +1,9 @@
 // Réponse au « Suivi quotidien » (fichier Excel reçu chaque jour) : pour chaque FGP de l'onglet
 // « Instances à traiter », on remplit les colonnes jaunes (date prévue, réponse, commentaire) d'après
-// les fiches de GSS, et on ajoute le détail : état dans GSS (en cours, en attente, faite, non faite),
-// nombre de passages « non fait » et leurs motifs. Les noms des équipes n'apparaissent jamais.
-// Le fichier rendu garde la mise en forme reçue (ExcelJS), avec un onglet « Motifs » en plus.
+// les fiches de GSS. Le fichier rendu garde la mise en forme reçue (ExcelJS) et contient seulement les
+// réponses (colonnes jaunes de « Instances à traiter » et de « RDOP à régulariser ») : pas de colonne
+// ni d'onglet en plus, les chiffres du « Point du jour » ne sont pas répétés. Les noms des équipes
+// n'apparaissent jamais.
 import ExcelJS from 'exceljs';
 import { cleFgp } from './dechargesImport';
 
@@ -263,11 +264,18 @@ export function lignesRdop(wb: ExcelJS.Workbook): LigneRdop[] {
  * indique que l'intervention n'est pas faite. Fiche manquante, brouillon, fiche rejetée : réponse
  * d'après l'état de la fiche dans GSS.
  */
-export function repondreRdop(l: LigneRdop, fiches: FicheGss[]): ReponseRdop {
+export function repondreRdop(l: LigneRdop, fiches: FicheGss[], aujourdhui = isoJour(new Date())): ReponseRdop {
   const nature = natureDuType(l.type);
-  const memes = fiches.filter((f) => !nature || !f.nature || f.nature === nature);
+  const memesType = fiches.filter((f) => !nature || !f.nature || f.nature === nature);
+  // dérangement : les fiches anciennes (historique) ne sont pas reprises
+  const anciennes = nature === 'derangement' ? memesType.filter((f) => !drgRecente(f, aujourdhui)) : [];
+  const memes = memesType.filter((f) => !anciennes.includes(f));
   const f = [...memes].sort((a, b) => dateFiche(b).localeCompare(dateFiche(a)))[0];
-  const gss = f ? `GSS : ${f.numeroOt ? `OT ${f.numeroOt}, ` : ''}${etatFiche(f)}${f.status === 'ok' ? `, décharge (fichier importé) : ${oui(f.decharge)}` : ''}.` : '';
+  const gss = f
+    ? `GSS : ${f.numeroOt ? `OT ${f.numeroOt}, ` : ''}${etatFiche(f)}${f.status === 'ok' ? `, décharge (fichier importé) : ${oui(f.decharge)}` : ''}.`
+    : nature === 'derangement'
+      ? texteDrgSansFiche(anciennes, aujourdhui)
+      : '';
   const quoi = norm(`${l.motif} ${l.action}`);
   if (f && f.status === 'non_ok')
     return { reponse: 'Intervention non réalisée', commentaire: [gss, 'La fiche RDOP sera faite après l’intervention.'].join(' ') };
@@ -303,6 +311,29 @@ export function reponseDuMotif(motif: string): Reponse {
 
 const natureDuType = (type: string): FicheGss['nature'] => (/drg|derang/i.test(type) ? 'derangement' : /install/i.test(type) ? 'installation' : '');
 const ouverte = (f: FicheGss) => ['pending', 'in_progress', 'urgent'].includes(f.status);
+/**
+ * Dérangement : on ne reprend qu'une fiche ouverte, ou clôturée aujourd'hui, hier, avant-hier ou le jour
+ * d'avant. Une fiche plus ancienne du même FGP est de l'historique : ce n'est pas la fiche de la demande
+ * du jour (un dérangement peut venir d'une panne réseau, par exemple un câble distribution coupé, sans
+ * fiche GSS pour ce client).
+ */
+export const JOURS_DRG_RECENTS = 3;
+const ilYaJours = (jour: string, n: number) => isoJour(new Date(dateUtc(jour).getTime() - n * 86400000));
+const drgRecente = (f: FicheGss, aujourdhui: string) =>
+  ouverte(f) || (f.traiteLe ?? f.miseEnService ?? '').slice(0, 10) >= ilYaJours(aujourdhui, JOURS_DRG_RECENTS);
+
+/** Réponse quand un dérangement n'a pas de fiche récente dans GSS (les fiches anciennes ne sont pas ajoutées) */
+function texteDrgSansFiche(anciennes: FicheGss[], aujourdhui: string): string {
+  const derniere = [...anciennes].sort((a, b) => dateFiche(b).localeCompare(dateFiche(a)))[0];
+  return [
+    `Pas dans les fiches GSS : aucune fiche ouverte ni clôturée depuis le ${jj(ilYaJours(aujourdhui, JOURS_DRG_RECENTS))} pour ce dérangement.`,
+    derniere ? `Dernière fiche de ce FGP : ${etatFiche(derniere)} — trop ancienne, elle n’est pas reprise ici.` : '',
+    'Peut-être lié à un câble distribution coupé (ou une autre panne réseau de la zone) : à vérifier.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
 const dateFiche = (f: FicheGss) => f.traiteLe ?? f.creeLe ?? f.dateMessage ?? '';
 const oui = (b: boolean | null) => (b == null ? '—' : b ? 'oui' : 'non');
 
@@ -338,8 +369,11 @@ export function texteFiches(fs: FicheDetaillee[]): string {
  */
 export function repondre(l: LigneSuivi, fiches: FicheGss[], passages: PassageNonFait[], aujourdhui: string): ReponseLigne {
   const nature = natureDuType(l.type);
-  const memes = fiches.filter((f) => !nature || !f.nature || f.nature === nature);
-  const autres = fiches.length - memes.length;
+  const memesType = fiches.filter((f) => !nature || !f.nature || f.nature === nature);
+  const autres = fiches.length - memesType.length;
+  // dérangement : les fiches anciennes (historique) ne sont pas ajoutées, voir texteDrgSansFiche
+  const anciennes = nature === 'derangement' ? memesType.filter((f) => !drgRecente(f, aujourdhui)) : [];
+  const memes = memesType.filter((f) => !anciennes.includes(f));
   const parFiche = new Map<string, PassageNonFait[]>();
   for (const p of passages) parFiche.set(p.situationId, [...(parFiche.get(p.situationId) ?? []), p]);
   const detail: FicheDetaillee[] = [...memes]
@@ -370,9 +404,11 @@ export function repondre(l: LigneSuivi, fiches: FicheGss[], passages: PassageNon
   const resumeMotifs = motifs.length
     ? `Passages non faits : ${nonFaits.length} (${motifs.map((m) => (m.n > 1 ? `${m.motif} ×${m.n}` : m.motif)).join(', ')})${der ? `, dernier le ${jj(der.le)}` : ''}.`
     : '';
-  const plusieurs = memes.length > 1 ? `${memes.length} fiches GSS pour ce FGP (détail à droite).` : '';
+  const plusieurs = memes.length > 1 ? `${memes.length} fiches GSS pour ce FGP.` : '';
   const base = { nbNonFait: nonFaits.length, motifs, dernier, fiches: detail, autres };
 
+  if (!ref && nature === 'derangement')
+    return { ...base, datePrevue: null, reponse: 'Autre (préciser)', commentaire: texteDrgSansFiche(anciennes, aujourdhui), etat: 'absente' };
   if (!ref)
     return {
       ...base,
@@ -431,20 +467,6 @@ export function repondre(l: LigneSuivi, fiches: FicheGss[], passages: PassageNon
 }
 
 // ─── Écriture du fichier de réponse ──────────────────────────────────────────
-const BLEU = 'FF0B64A0';
-const GRIS_CLAIR = 'FFF7F9FB';
-const ENTETE_DETAIL = 'FF5B6B7B';
-const ROUGE = 'FFC0392B';
-const VERT = 'FF2E7D32';
-const ORANGE = 'FFD35400';
-const bord: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: 'FFD9DEE5' } },
-  left: { style: 'thin', color: { argb: 'FFD9DEE5' } },
-  bottom: { style: 'thin', color: { argb: 'FFD9DEE5' } },
-  right: { style: 'thin', color: { argb: 'FFD9DEE5' } },
-};
-const COULEUR_ETAT: Record<EtatGss, string> = { en_cours: 'FF0B64A0', en_attente: ORANGE, faite: VERT, non_faite: ROUGE, absente: 'FF7F6000' };
-
 export interface ResultatSuivi {
   lignes: (LigneSuivi & ReponseLigne)[];
   parEtat: Record<EtatGss, number>;
@@ -474,32 +496,17 @@ export function calculerSuivi(lignes: LigneSuivi[], fiches: Map<string, FicheGss
 }
 
 /**
- * Remplit le classeur reçu : colonnes jaunes, colonnes « Détail GSS » à droite (une ligne par fiche
- * GSS), réponses de l'onglet RDOP, onglets « Fiches GSS » et « Motifs GSS ». Les réponses déjà
- * saisies dans le fichier sont gardées.
+ * Remplit le classeur reçu avec les réponses seulement : colonnes jaunes de « Instances à traiter » (date
+ * prévue, réponse, commentaire) et de « RDOP à régulariser ». Aucune colonne ni aucun onglet n'est ajouté :
+ * l'état dans GSS et les chiffres sont déjà dans le fichier reçu. Les réponses déjà saisies sont gardées.
  */
 export function remplirClasseur(wb: ExcelJS.Workbook, res: ResultatSuivi, fichesRdop: Map<string, FicheGss[]>, jour: string): void {
   const ws = wb.worksheets.find((w) => ONGLET_INSTANCES.test(w.name))!;
   const c = colonnesInstances(ws)!;
-  const detail = ['État dans GSS', 'Fiches GSS', 'Passages non faits', 'Motifs non faits (nombre)', 'Détail de chaque fiche GSS (message, état, mise en service, décharge)'];
-  const largeurs = [16, 9, 10, 38, 90];
-  const col0 = c.derniere + 1;
-  const entete = ws.getRow(c.entete);
-  detail.forEach((t, i) => {
-    const cell = entete.getCell(col0 + i);
-    cell.value = t;
-    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ENTETE_DETAIL } };
-    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-    cell.border = bord;
-    ws.getColumn(col0 + i).width = largeurs[i];
-  });
   if (c.commentaire) ws.getColumn(c.commentaire).width = Math.max(ws.getColumn(c.commentaire).width ?? 0, 60);
-  if (ws.autoFilter && typeof ws.autoFilter === 'string') ws.autoFilter = ws.autoFilter.replace(/:[A-Z]+(\d+)$/, `:${ws.getColumn(col0 + detail.length - 1).letter}$1`);
 
   for (const l of res.lignes) {
     const row = ws.getRow(l.ligne);
-    const fond = row.getCell(c.fgp).fill;
     const vide = (v: unknown) => v == null || texte(v).trim() === '';
     // colonnes jaunes : seulement si encore vides (une réponse saisie à la main est gardée)
     if (c.date && vide(row.getCell(c.date).value) && l.datePrevue) {
@@ -510,24 +517,9 @@ export function remplirClasseur(wb: ExcelJS.Workbook, res: ResultatSuivi, fiches
     if (c.commentaire && vide(row.getCell(c.commentaire).value)) {
       row.getCell(c.commentaire).value = l.commentaire;
       row.getCell(c.commentaire).alignment = { wrapText: true, vertical: 'top' };
+      const nbLignes = Math.ceil(l.commentaire.length / 70);
+      if (nbLignes > 1) row.height = Math.min(15 * nbLignes, 300);
     }
-    const txt = texteFiches(l.fiches);
-    const valeurs: (string | number)[] = [LIBELLE_ETAT[l.etat], l.fiches.length, l.nbNonFait, l.motifs.map((m) => `${m.motif} (${m.n})`).join(', '), txt];
-    valeurs.forEach((v, i) => {
-      const cell = row.getCell(col0 + i);
-      cell.value = v === '' ? null : v;
-      cell.border = bord;
-      cell.alignment = { vertical: 'top', wrapText: i >= 3, horizontal: i === 1 || i === 2 ? 'center' : 'left' };
-      if (fond) cell.fill = fond;
-      cell.font =
-        i === 0
-          ? { bold: true, color: { argb: COULEUR_ETAT[l.etat] } }
-          : (i === 1 && l.fiches.length > 1) || (i === 2 && l.nbNonFait > 1)
-            ? { bold: true, color: { argb: ROUGE } }
-            : { color: { argb: 'FF333333' } };
-    });
-    const nbLignes = Math.max(1, l.fiches.length, Math.ceil(l.commentaire.length / 70));
-    if (nbLignes > 1) row.height = Math.min(15 * nbLignes, 300);
   }
 
   // onglet RDOP : une réponse pour chaque ligne (colonnes encore vides)
@@ -537,7 +529,7 @@ export function remplirClasseur(wb: ExcelJS.Workbook, res: ResultatSuivi, fiches
     wr.getColumn(t.commentaire).width = Math.max(wr.getColumn(t.commentaire).width ?? 0, 70);
     for (const l of lignesRdop(wb)) {
       const row = wr.getRow(l.ligne);
-      const r = repondreRdop(l, l.fgp ? (fichesRdop.get(cleFgp(l.fgp)) ?? []) : []);
+      const r = repondreRdop(l, l.fgp ? (fichesRdop.get(cleFgp(l.fgp)) ?? []) : [], jour);
       if (t.reponse && !texte(row.getCell(t.reponse).value).trim()) row.getCell(t.reponse).value = r.reponse;
       if (!texte(row.getCell(t.commentaire).value).trim()) {
         row.getCell(t.commentaire).value = r.commentaire;
@@ -547,124 +539,8 @@ export function remplirClasseur(wb: ExcelJS.Workbook, res: ResultatSuivi, fiches
     }
   }
 
-  ajouterOngletFiches(wb, res);
-  ajouterOngletMotifs(wb, res, jour);
-}
-
-/** Onglet « Fiches GSS » : une ligne par fiche GSS et par passage « non fait » archivé */
-function ajouterOngletFiches(wb: ExcelJS.Workbook, res: ResultatSuivi) {
-  const ancien = wb.getWorksheet('Fiches GSS');
-  if (ancien) wb.removeWorksheet(ancien.id);
-  const ws = wb.addWorksheet('Fiches GSS', { views: [{ state: 'frozen', ySplit: 3 }] });
-  const titres = ['FGP', 'Type', 'Zone', 'N° d’événement', 'Fiche', 'N° OT', 'Date message', 'Programmée le', 'État', 'Faite / mise en service le', 'Non faite le', 'Motif', 'Décharge (fichier importé)'];
-  ws.columns = [10, 12, 9, 16, 8, 12, 13, 13, 18, 14, 13, 40, 10].map((width) => ({ width }));
-  ws.getCell('A1').value = 'Fiches GSS de chaque instance (une ligne par fiche et par passage « non fait »)';
-  ws.getCell('A1').font = { bold: true, size: 13, color: { argb: 'FF0B3D66' } };
-  const h = ws.getRow(3);
-  titres.forEach((t, i) => {
-    const cell = h.getCell(i + 1);
-    cell.value = t;
-    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: BLEU } };
-    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-    cell.border = bord;
-  });
-  h.height = 30;
-  let r = 4;
-  let bande = 0;
-  const date = (iso: string | null | undefined) => (iso ? dateUtc(iso) : null);
-  for (const l of res.lignes) {
-    bande++;
-    const ecrire = (v: (string | number | Date | null)[], couleur?: string) => {
-      const row = ws.getRow(r++);
-      v.forEach((x, i) => {
-        const cell = row.getCell(i + 1);
-        cell.value = x === '' ? null : x;
-        if (x instanceof Date) cell.numFmt = 'dd/mm/yyyy';
-        cell.border = bord;
-        cell.alignment = { vertical: 'top', wrapText: i === 11 };
-        if (bande % 2 === 0) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GRIS_CLAIR } };
-        if (i === 8 && couleur) cell.font = { bold: true, color: { argb: couleur } };
-      });
-    };
-    const tete = [l.fgp, l.type, l.zone, l.evenement];
-    if (!l.fiches.length) {
-      ecrire([...tete, '—', '', null, null, LIBELLE_ETAT.absente, null, null, '', ''], COULEUR_ETAT.absente);
-      continue;
-    }
-    l.fiches.forEach(({ fiche: f, passages }, k) => {
-      const num = `${k + 1}/${l.fiches.length}`;
-      for (const p of passages)
-        ecrire([...tete, num, f.numeroOt, date(f.dateMessage), null, 'Non faite (renvoyée)', null, date(p.le), p.motif || 'motif non indiqué', ''], ROUGE);
-      const etat: EtatGss = f.status === 'ok' ? 'faite' : f.status === 'non_ok' ? 'non_faite' : f.status === 'in_progress' ? 'en_cours' : 'en_attente';
-      ecrire(
-        [
-          ...tete,
-          num,
-          f.numeroOt,
-          date(f.dateMessage),
-          date(f.dateProgramme),
-          LIBELLE_ETAT[etat] + (f.status === 'urgent' ? ' (urgente)' : ''),
-          f.status === 'ok' ? date(f.miseEnService ?? f.traiteLe) : null,
-          f.status === 'non_ok' ? date(f.traiteLe) : null,
-          f.motif,
-          f.status === 'ok' ? oui(f.decharge) : '',
-        ],
-        COULEUR_ETAT[etat],
-      );
-    });
-  }
-  ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: Math.max(r - 1, 3), column: titres.length } };
-}
-
-function ajouterOngletMotifs(wb: ExcelJS.Workbook, res: ResultatSuivi, jour: string) {
-  const ancien = wb.getWorksheet('Motifs GSS');
-  if (ancien) wb.removeWorksheet(ancien.id);
-  const ws = wb.addWorksheet('Motifs GSS');
-  ws.columns = [{ width: 52 }, { width: 14 }, { width: 14 }, { width: 14 }];
-  ws.getCell('A1').value = `Réponse GSS — détail au ${jj(jour)}`;
-  ws.getCell('A1').font = { bold: true, size: 14, color: { argb: 'FF0B3D66' } };
-  let r = 3;
-  const titre = (t: string[]) => {
-    const row = ws.getRow(r++);
-    t.forEach((v, i) => {
-      const cell = row.getCell(i + 1);
-      cell.value = v;
-      cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: BLEU } };
-      cell.alignment = { horizontal: i ? 'center' : 'left', vertical: 'middle', wrapText: true };
-      cell.border = bord;
-    });
-  };
-  const ligne = (v: (string | number)[], k: number, couleur?: string) => {
-    const row = ws.getRow(r++);
-    v.forEach((x, i) => {
-      const cell = row.getCell(i + 1);
-      cell.value = x;
-      cell.border = bord;
-      cell.alignment = { horizontal: i ? 'center' : 'left', wrapText: !i };
-      if (k % 2) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GRIS_CLAIR } };
-      if (couleur && !i) cell.font = { bold: true, color: { argb: couleur } };
-    });
-  };
-
-  titre(['État des instances dans GSS', 'Instances']);
-  (Object.keys(LIBELLE_ETAT) as EtatGss[]).forEach((e, k) => ligne([LIBELLE_ETAT[e], res.parEtat[e]], k, COULEUR_ETAT[e]));
-  ligne(['Total', res.lignes.length], 1);
-  r++;
-  titre(['Réponse', 'Instances']);
-  [...res.parReponse].sort((a, b) => b[1] - a[1]).forEach(([k, n], i) => ligne([k, n], i));
-  r++;
-  titre(['Motifs « non fait » (tous les passages)', 'Total', 'Installation', 'DRG']);
-  if (!res.motifs.length) ligne(['Aucun passage « non fait » pour ces instances', 0, 0, 0], 0);
-  res.motifs.forEach((m, i) => ligne([m.motif, m.n, m.installation, m.drg], i));
-  if (res.motifs.length) ligne(['Total', res.motifs.reduce((s, m) => s + m.n, 0), res.motifs.reduce((s, m) => s + m.installation, 0), res.motifs.reduce((s, m) => s + m.drg, 0)], 1);
-  r++;
-  const rep = res.lignes.filter((l) => l.nbNonFait > 1).sort((a, b) => b.nbNonFait - a.nbNonFait);
-  titre(['Instances non faites plusieurs fois (FGP · type · zone)', 'Passages', 'État', 'Dernier']);
-  if (!rep.length) ligne(['Aucune', '', '', ''], 0);
-  rep.forEach((l, i) => ligne([`${l.fgp} · ${l.type} · ${l.zone} — ${l.motifs.map((m) => `${m.motif} (${m.n})`).join(', ')}`, l.nbNonFait, LIBELLE_ETAT[l.etat], l.dernier], i));
-  ws.getColumn(4).width = 30;
+  // les compteurs « Dates prévues saisies » / « Réponses saisies » du fichier se recalculent à l'ouverture
+  wb.calcProperties = { ...wb.calcProperties, fullCalcOnLoad: true };
 }
 
 /** Ouvre un fichier Excel reçu */

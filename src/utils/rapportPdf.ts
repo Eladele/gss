@@ -168,7 +168,7 @@ export function reglesPoints(doc: Doc, autoTable: Awaited<ReturnType<typeof outi
   doc.setTextColor(90, 100, 115);
   const notes = doc.splitTextToSize(
     t(
-      'Délais comptés depuis « OT reçu le » en jours ouvrés (dimanches et jours fériés non comptés). Fiche reçue déjà hors délai et faite avant 22 h : barème « dans le délai ». Réaffecter une fiche avant son échéance ne pénalise pas.',
+      'Délais comptés depuis « OT reçu le » en jours ouvrés (dimanches et jours fériés non comptés). Fiche reçue déjà hors délai et faite avant 22 h : barème « dans le délai » ; faite plus tard : seuls les jours de retard de l’équipe comptent. Réaffecter une fiche avant son échéance ne pénalise pas.',
     ),
     doc.internal.pageSize.getWidth() - 24,
   );
