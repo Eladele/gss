@@ -210,6 +210,7 @@ export interface MotLu {
   x: number; // centre
   y: number; // centre
   h?: number; // hauteur du mot
+  conf?: number; // confiance de la lecture, 0 à 100
 }
 
 /** Longueurs de câble usuelles (m) : une autre valeur est probablement mal lue */
@@ -295,6 +296,299 @@ export function rangerLecture(mots: MotLu[], hub: number, premierSp?: number): L
     if (d) doutes[i] = d;
   });
   return { segments: grille, doutes, lignesLues: utiles.length };
+}
+
+// ─── Capture du schéma de splicing (câbles feeder MPO) ───────────────────────
+export interface LectureFeeder {
+  segments: CableSegment[];
+  /** valeurs à regarder : index du segment → raison */
+  doutes: Record<number, string>;
+  /** Hub Box lue sur l'image (« HUB BOX1 »), sinon null */
+  hubDetecte: number | null;
+  /** ce qui n'a pas pu être lu ou rangé */
+  avertissements: string[];
+}
+
+interface Repere {
+  n: number | null;
+  x: number;
+  y: number;
+  h: number;
+}
+interface ValeurLue {
+  m: MotLu;
+  v: number;
+}
+interface PaireMpo {
+  x: number;
+  y: number;
+  mesure: number | null;
+  cable: number | null;
+}
+
+const HAUTEUR_MOT = 24; // hauteur d'un mot quand la lecture ne la donne pas
+const hauteur = (m: MotLu) => m.h ?? HAUTEUR_MOT;
+/** texte comparable : majuscules, sans tiret ni espace, « 0 » lu comme « O » */
+const net = (t: string) => t.toUpperCase().replace(/[^A-Z0-9|]/g, '').replace(/0/g, 'O');
+/** chiffre d'un numéro de boîtier, avec les fautes courantes (« BOX1 » lu « BOXT ») */
+const numeroLu = (s: string | undefined): number | null => (!s ? null : /^[1-9]$/.test(s) ? Number(s) : /^[TIL|]$/.test(s) ? 1 : null);
+
+/** Noms de boîtiers lus sur l'image : X-Box, Hub Box, PON (OLT) et splitters (SP1…) */
+function reperesSchema(mots: MotLu[]) {
+  const xBox: Repere[] = [];
+  const hubs: Repere[] = [];
+  const pon: Repere[] = [];
+  const sp: Repere[] = [];
+  /** premier mot à droite, sur la même ligne, dont le texte passe le test */
+  const aDroite = (m: MotLu, test: RegExp) =>
+    mots
+      .filter((w) => w !== m && Math.abs(w.y - m.y) < hauteur(m) && w.x > m.x && w.x - m.x < 8 * hauteur(m) && test.test(net(w.text)))
+      .sort((a, b) => a.x - b.x)[0];
+  for (const m of mots) {
+    const t = net(m.text);
+    const rep = (n: number | null): Repere => ({ n, x: m.x, y: m.y, h: hauteur(m) });
+    let r: RegExpMatchArray | null;
+    if ((r = t.match(/^XBOX([1-9TIL|])?$/))) {
+      const suite = aDroite(m, /^[1-9TIL|]$/);
+      xBox.push(rep(numeroLu(r[1]) ?? numeroLu(suite && net(suite.text))));
+    } else if ((r = t.match(/^HUBBOX([1-9TIL|])?$/))) hubs.push(rep(numeroLu(r[1])));
+    else if (t === 'HUB') {
+      const box = aDroite(m, /^BOX[1-9TIL|]?$/);
+      const suite = box ? aDroite(box, /^[1-9TIL|]$/) : undefined;
+      hubs.push(rep(numeroLu(box && net(box.text).slice(3)) ?? numeroLu(suite && net(suite.text))));
+    } else if (t.includes('PON')) pon.push(rep(null));
+    else {
+      // splitter « SP9 », « SP10 »… (4 par Hub Box : SP9 à SP12 = Hub Box 3) ; « SP » seul : numéro coupé
+      const brut = m.text.toUpperCase().replace(/[^A-Z0-9|]/g, '');
+      const s = brut.match(/^SP([0-9OIL|]{1,2})$/);
+      const n = s ? Number(s[1].replace(/O/g, '0').replace(/[IL|]/g, '1')) : null;
+      if (n && n <= 64 && (m.conf == null || m.conf >= 25)) sp.push(rep(n));
+      else if (brut === 'SP') sp.push(rep(null));
+    }
+  }
+  // un même nom lu par plusieurs lectures de l'image ne compte qu'une fois (on garde celui qui a un numéro)
+  const unique = (rs: Repere[]) =>
+    rs.filter((r, i) => !rs.some((o, j) => j !== i && Math.abs(o.x - r.x) < 1.5 * r.h && Math.abs(o.y - r.y) < r.h && ((o.n != null && r.n == null) || (o.n === r.n && j < i))));
+  return { xBox: unique(xBox), hubs: unique(hubs), pon, sp: unique(sp) };
+}
+
+/**
+ * Facteur d'agrandissement qui amène les chiffres à ~24 px de haut (la taille où la lecture est la
+ * meilleure), d'après les longueurs « Nm » sûres déjà lues à l'échelle `k`. null : rien de sûr lu.
+ */
+export function echelleIdeale(mots: MotLu[], k: number): number | null {
+  const hs = mots
+    .filter((m) => m.h && (m.conf ?? 0) >= 60 && (lireMetres(m.text) ?? 0) >= 10)
+    .map((m) => m.h!)
+    .sort((a, b) => a - b);
+  if (!hs.length) return null;
+  return Math.min(6, Math.max(1, (k * 24) / hs[Math.floor(hs.length / 2)]));
+}
+
+/**
+ * Range les mots lus sur une capture du schéma de splicing (PON → X-Box → Hub Box) dans les câbles
+ * feeder MPO. Chaque câble s'écrit « 337m » (longueur mesurée) avec, en dessous, « 400m » puis
+ * « MPO Cable-12FO » (câble utilisé). Les captures peuvent montrer une Hub Box ou plusieurs ; sans
+ * nom de Hub Box lisible, `opt.hub` (choisi par l'utilisateur) la donne. Les X-Box sont nommées
+ * selon les Hub Box qu'elles desservent, pas selon le plan (cf. remarqueXBox).
+ */
+export function rangerFeeder(mots: MotLu[], opt: { hub?: number | null; nbHubs: number; nbXBox: number }): LectureFeeder {
+  const avertissements: string[] = [];
+  const nbX = Math.max(1, opt.nbXBox);
+
+  // 1. longueurs : « Nm » assez sûres ; une même valeur lue par deux passes de lecture n'est gardée qu'une fois
+  const lues = mots
+    .map((m) => ({ m, v: lireMetres(m.text) }))
+    .filter((c): c is ValeurLue => c.v != null && c.v >= 10 && (c.m.conf == null || c.m.conf >= 30))
+    .sort((a, b) => (b.m.conf ?? 100) - (a.m.conf ?? 100));
+  const valeurs: ValeurLue[] = [];
+  for (const c of lues) if (!valeurs.some((o) => Math.abs(o.m.x - c.m.x) < 1.5 * hauteur(c.m) && Math.abs(o.m.y - c.m.y) < hauteur(c.m))) valeurs.push(c);
+
+  // 2. boîtiers ; à droite de la Hub Box (splitters), les longueurs sont celles de la distribution
+  const { xBox, hubs, pon, sp } = reperesSchema(mots);
+  const xLimite = Math.min(...hubs.map((h) => h.x), ...sp.map((s) => s.x - 2 * s.h));
+  const utiles = valeurs.filter((c) => c.m.x < xLimite);
+  if (!utiles.length) {
+    return { segments: [], doutes: {}, hubDetecte: null, avertissements: ['Aucune longueur lue sur cette capture : image trop petite ou floue ?'] };
+  }
+
+  // 3. câble ou mesure : le câble est la valeur juste au-dessus de « MPO Cable-12FO »
+  const etiquettes = mots.filter((m) => /MPO|MPQ|CABL|12F/.test(net(m.text)));
+  const cablesSet = new Set<ValeurLue>();
+  for (const e of etiquettes) {
+    const c = utiles
+      .filter((c) => e.y > c.m.y + 0.5 * hauteur(c.m) && e.y - c.m.y < 3.5 * hauteur(c.m) && Math.abs(e.x - c.m.x) < 12 * hauteur(c.m))
+      .sort((a, b) => a.m.y - b.m.y)
+      .pop();
+    if (c) cablesSet.add(c);
+  }
+  let cables = utiles.filter((c) => cablesSet.has(c));
+  let mesures = utiles.filter((c) => !cablesSet.has(c));
+  if (!cables.length && utiles.length >= 2) {
+    // « MPO Cable-12FO » non lu : dans une colonne, la valeur du haut est la mesure, celle du dessous le câble
+    cables = [];
+    mesures = [];
+    for (const col of colonnes(utiles, (c) => c.m.x, 6 * HAUTEUR_MOT)) {
+      col.sort((a, b) => a.m.y - b.m.y).forEach((c, k) => (k % 2 ? cables : mesures).push(c));
+    }
+  }
+
+  // 4. paires (mesure, câble) : chaque mesure prend le câble libre le plus proche
+  const pris = new Set<ValeurLue>();
+  const paires: PaireMpo[] = [];
+  const dist = (a: ValeurLue, b: ValeurLue) => Math.hypot(a.m.x - b.m.x, (a.m.y - b.m.y) * 0.5);
+  for (const m of [...mesures].sort((a, b) => a.m.y - b.m.y || a.m.x - b.m.x)) {
+    const c = cables
+      .filter((c) => !pris.has(c) && Math.abs(c.m.x - m.m.x) < 12 * hauteur(m.m))
+      .sort((a, b) => dist(a, m) - dist(b, m))[0];
+    if (c) pris.add(c);
+    paires.push({ x: m.m.x, y: m.m.y, mesure: m.v, cable: c?.v ?? null });
+  }
+  for (const c of cables) if (!pris.has(c)) paires.push({ x: c.m.x, y: c.m.y, mesure: null, cable: c.v });
+  paires.sort((a, b) => a.x - b.x || a.y - b.y);
+
+  // 5. côté PON (à gauche des X-Box) ou côté Hub Box (à droite des X-Box)
+  let cotePon: PaireMpo[];
+  let coteHub: PaireMpo[];
+  const hubConnu = !!opt.hub || hubs.length > 0 || sp.length > 0;
+  if (xBox.length) {
+    cotePon = paires.filter((p) => p.x < Math.min(...xBox.map((x) => x.x)));
+    coteHub = paires.filter((p) => p.x > Math.max(...xBox.map((x) => x.x)));
+  } else {
+    // X-Box non lue : si les longueurs forment au moins deux colonnes, la 1re vient du PON
+    const cols = colonnes(paires, (p) => p.x, 6 * HAUTEUR_MOT);
+    if (cols.length >= 2) [cotePon, coteHub] = [cols[0], cols.slice(1).flat()];
+    else [cotePon, coteHub] = hubConnu || !pon.length ? [[], paires] : [paires, []];
+  }
+  cotePon.sort((a, b) => a.y - b.y || a.x - b.x);
+
+  // 6. une ligne de câbles par Hub Box (écart vertical de plus de 10 hauteurs de chiffre = autre Hub Box)
+  const Hv = [...utiles.map((c) => hauteur(c.m))].sort((x, y) => x - y)[Math.floor(utiles.length / 2)];
+  const lignes: PaireMpo[][] = [];
+  for (const p of [...coteHub].sort((a, b) => a.y - b.y)) {
+    const der = lignes[lignes.length - 1];
+    if (der && p.y - der[der.length - 1].y <= 10 * Hv) der.push(p);
+    else lignes.push([p]);
+  }
+  lignes.forEach((l) => l.sort((a, b) => a.x - b.x));
+
+  // numéro de chaque ligne : on vote avec les noms « HUB BOX n » (poids 2) et les splitters « SPn » (Hub Box ⌈n/4⌉)
+  // lus dans la zone de la ligne ; le nom d'une Hub Box est au-dessus de son 1er splitter (2 hauteurs de nom plus haut)
+  const preuves = [
+    ...hubs.filter((h) => h.n != null).map((h) => ({ hub: h.n!, y: h.y + 2 * h.h, poids: 2 })),
+    ...sp.filter((x) => x.n != null).map((x) => ({ hub: Math.ceil(x.n! / 4), y: x.y, poids: 1 })),
+  ];
+  const debutLigne = (l: PaireMpo[]) => l[0].y - 4 * Hv;
+  const attribues: (number | null)[] = lignes.map((l, i) => {
+    const debut = i ? debutLigne(l) : -Infinity;
+    const fin = i + 1 < lignes.length ? debutLigne(lignes[i + 1]) : Infinity;
+    const voix = new Map<number, number>();
+    for (const e of preuves) if (e.y >= debut && e.y < fin) voix.set(e.hub, (voix.get(e.hub) ?? 0) + e.poids);
+    return [...voix].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  });
+  if (opt.hub && lignes.length === 1) attribues[0] = opt.hub; // le choix de l'utilisateur prime pour une seule ligne
+  else {
+    // ligne sans nom lisible : les Hub Box se suivent, de haut en bas
+    for (let i = 1; i < attribues.length; i++) if (attribues[i] == null && attribues[i - 1] != null) attribues[i] = attribues[i - 1]! + 1;
+    for (let i = attribues.length - 2; i >= 0; i--) if (attribues[i] == null && (attribues[i + 1] ?? 0) > 1) attribues[i] = attribues[i + 1]! - 1;
+    if (attribues.length && !attribues.some((h) => h != null)) {
+      // aucun nom : la Hub Box choisie par l'utilisateur est celle de la 1re ligne, sinon la 1re Hub Box de l'X-Box lue
+      const xLue = xBox.length === 1 ? xBox[0].n : null;
+      const nbDeclare = Math.max(opt.nbHubs, 1);
+      const depart = opt.hub || (xLue ? Array.from({ length: nbDeclare }, (_, i) => i + 1).find((h) => xBoxDuHub(h, nbDeclare, nbX) === xLue) : null) || null;
+      if (depart) attribues.forEach((_, i) => (attribues[i] = depart + i));
+    }
+  }
+  const groupes: { hub: number | null; paires: PaireMpo[] }[] = [];
+  lignes.forEach((l, i) => {
+    const g = attribues[i] != null ? groupes.find((x) => x.hub === attribues[i]) : undefined;
+    if (g) {
+      g.paires = [...g.paires, ...l].sort((a, b) => a.x - b.x);
+      avertissements.push(`Deux lignes de câbles vers HUB BOX${g.hub} : vérifiez les jonctions.`);
+    } else groupes.push({ hub: attribues[i], paires: l });
+  });
+  const nbH = Math.max(opt.nbHubs, opt.hub ?? 0, ...attribues.map((h) => h ?? 0), 1);
+
+  // 7. câbles
+  const segments: CableSegment[] = [];
+  const ajouter = (depuis: string, vers: string, hub: number | null, p: PaireMpo) =>
+    segments.push({ ...grilleFeeder(1, 1)[0], ordre: segments.length + 1, depuis, vers, hub, mesureM: p.mesure, cableM: p.cable });
+  const hubRef = groupes.find((g) => g.hub)?.hub ?? null;
+  cotePon.forEach((p, k) => {
+    // un seul câble PON → X-Box : l'X-Box de la Hub Box (le plan peut nommer deux X-Box « X-BOX1 »)
+    const n = cotePon.length === 1 ? (hubRef ? xBoxDuHub(hubRef, nbH, nbX) : (xBox.length === 1 ? xBox[0].n : null) ?? 1) : k + 1;
+    ajouter('PON', `X-BOX${n}`, null, p);
+  });
+  for (const g of groupes) {
+    if (!g.paires.length) continue;
+    if (!g.hub) {
+      avertissements.push(`${g.paires.length} câble(s) vers une Hub Box non reconnue sur l’image : choisissez la 1re Hub Box de cette capture dans la liste.`);
+      continue;
+    }
+    const xb = `X-BOX${xBoxDuHub(g.hub, nbH, nbX)}`;
+    g.paires.forEach((p, k) => {
+      const depuis = k === 0 ? xb : `JONCTION ${k} HUB BOX${g.hub}`;
+      const vers = k === g.paires.length - 1 ? `HUB BOX${g.hub}` : `JONCTION ${k + 1} HUB BOX${g.hub}`;
+      ajouter(depuis, vers, g.hub, p);
+    });
+  }
+  if (!segments.length && !avertissements.length) avertissements.push('Longueurs lues, mais aucun câble PON → X-Box → Hub Box reconnu : vérifiez que la capture montre ces boîtiers.');
+
+  const doutes: Record<number, string> = {};
+  segments.forEach((s, i) => {
+    const d = douteSegment(s);
+    if (d) doutes[i] = d;
+  });
+  return { segments, doutes, hubDetecte: attribues.find((h) => h != null) ?? null, avertissements };
+}
+
+/** Regroupe des éléments en colonnes : un écart horizontal de plus de `ecart` ouvre une nouvelle colonne */
+function colonnes<T>(items: T[], x: (t: T) => number, ecart: number): T[][] {
+  const cols: T[][] = [];
+  for (const it of [...items].sort((a, b) => x(a) - x(b))) {
+    const der = cols[cols.length - 1];
+    if (der && x(it) - x(der[der.length - 1]) <= ecart) der.push(it);
+    else cols.push([it]);
+  }
+  return cols;
+}
+
+/**
+ * Ajoute au tableau feeder les câbles lus sur des captures (une liste par capture). Pour une même
+ * Hub Box ou un même câble PON → X-Box lu sur plusieurs captures, la lecture avec le moins de
+ * valeurs à vérifier est gardée. Les câbles d'une Hub Box lue remplacent ceux du tableau.
+ */
+export function fusionnerFeeder(actuel: CableSegment[], lectures: CableSegment[][]): CableSegment[] {
+  const nbDoutes = (c: CableSegment[]) => c.filter((s) => douteSegment(s)).length;
+  const chaines = new Map<number, CableSegment[]>();
+  const pons = new Map<string, CableSegment>();
+  for (const lecture of lectures) {
+    const parHub = new Map<number, CableSegment[]>();
+    for (const s of lecture) {
+      if (s.hub != null) parHub.set(s.hub, [...(parHub.get(s.hub) ?? []), s]);
+      else if (s.depuis === 'PON') {
+        const k = s.vers.toUpperCase();
+        const ex = pons.get(k);
+        if (!ex || (douteSegment(ex) && !douteSegment(s))) pons.set(k, s);
+      }
+    }
+    for (const [h, c] of parHub) {
+      const ex = chaines.get(h);
+      if (!ex || nbDoutes(c) < nbDoutes(ex)) chaines.set(h, c);
+    }
+  }
+  let out = [...actuel];
+  for (const p of pons.values()) {
+    const i = out.findIndex((s) => s.depuis === 'PON' && s.vers.toUpperCase() === p.vers.toUpperCase());
+    if (i >= 0) out[i] = { ...out[i], mesureM: p.mesureM, cableM: p.cableM };
+    else out.push(p);
+  }
+  for (const [h, chaine] of chaines) {
+    const i = out.findIndex((s) => s.hub === h);
+    out = out.filter((s) => s.hub !== h);
+    out.splice(i < 0 ? out.length : i, 0, ...chaine);
+  }
+  return out.map((s, k) => ({ ...s, ordre: k + 1 }));
 }
 
 /** Câble avec au moins une longueur (les cases vides d'une grille ne sont pas des câbles) */

@@ -1,16 +1,20 @@
 // Import du design d'une zone (plan Huawei « FTTH Design ») : page de garde du PDF, tableau
-// Workload, câbles feeder MPO et captures des Hub Box (longueurs lues automatiquement, à vérifier).
+// Workload, câbles feeder MPO et Hub Box. Quand le PDF est trop flou, des captures d'écran du schéma
+// (câbles MPO) et de chaque Hub Box donnent les longueurs (lues automatiquement, à vérifier).
 import { useMemo, useState } from 'react';
 import { AlertTriangle, FileText, Image as ImageIcon, Plus, RotateCcw, Scissors, Trash2, Wand2 } from 'lucide-react';
 import { Button, Input, Modal, Select, useToast } from '@/components/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { enregistrerDesign } from '@/lib/deploiementService';
 import { lireCapturesHub } from '@/utils/ocrHubBox';
+import { lireCapturesMpo } from '@/utils/ocrMpo';
 import { lireDesignPdf } from '@/utils/pdfVecteur';
 import {
   DESIGN_VIDE,
+  aValeur,
   couperParJonction,
   douteSegment,
+  fusionnerFeeder,
   grilleFeeder,
   grilleHub,
   poteauxAPoser,
@@ -43,7 +47,7 @@ const CHAMPS_WORKLOAD: { cle: keyof Workload; label: string; aide?: string }[] =
 interface Capture {
   fichier: File;
   url: string;
-  hub: number;
+  hub: number; // 0 : Hub Box lue sur l'image (captures des câbles MPO)
 }
 
 const nombre = (v: string): number | null => {
@@ -65,6 +69,8 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
   /** ce qui a été lu automatiquement dans le PDF */
   const [lecture, setLecture] = useState<string[] | null>(null);
   const [captures, setCaptures] = useState<Capture[]>([]);
+  const [capturesMpo, setCapturesMpo] = useState<Capture[]>([]);
+  const [avertMpo, setAvertMpo] = useState<string[]>([]);
   const [hubs, setHubs] = useState<Record<number, CableSegment[]>>({});
   const [hubOuvert, setHubOuvert] = useState<number | null>(null);
   const [busy, setBusy] = useState('');
@@ -148,6 +154,41 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
       setHubOuvert(captures[0].hub);
       const nb = lectures.reduce((s, l) => s + Object.keys(l.doutes).length, 0);
       showToast(nb ? `${lectures.length} Hub Box lues : ${nb} valeur(s) à vérifier (en orange)` : `${lectures.length} Hub Box lues`, nb ? 'info' : 'success');
+    } catch (e) {
+      showToast(errMsg(e, 'Lecture des captures impossible'), 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const ajouterCapturesMpo = (fs: FileList) => {
+    const nouvelles = [...fs].filter((f) => f.type.startsWith('image/'));
+    setCapturesMpo((c) => [...c, ...nouvelles.map((f) => ({ fichier: f, url: URL.createObjectURL(f), hub: 0 }))]);
+  };
+
+  const lireMpo = async () => {
+    if (!capturesMpo.length) return;
+    setBusy('Préparation…');
+    setAvertMpo([]);
+    try {
+      // l'X-Box d'une Hub Box dépend du nombre de Hub Box et d'X-Box de la zone
+      const nbXBox = w.xBox || new Set(feeder.filter((f) => f.depuis === 'PON').map((f) => f.vers)).size || 1;
+      const nbHubs = w.hubBox || new Set(feeder.filter((f) => f.hub != null).map((f) => f.hub)).size || 4;
+      const lectures = await lireCapturesMpo(
+        capturesMpo.map((c) => c.fichier),
+        capturesMpo.map((c) => c.hub || null),
+        { nbHubs, nbXBox },
+        setBusy,
+      );
+      const nb = lectures.reduce((s, l) => s + l.segments.length, 0);
+      const nbDoutes = lectures.reduce((s, l) => s + Object.keys(l.doutes).length, 0);
+      setAvertMpo(lectures.flatMap((l, i) => l.avertissements.map((a) => `Capture ${i + 1} : ${a}`)));
+      if (!nb) {
+        showToast('Aucun câble MPO lu sur ces captures', 'error');
+        return;
+      }
+      setFeeder((f) => fusionnerFeeder(f, lectures.map((l) => l.segments)));
+      showToast(nbDoutes ? `${nb} câble(s) MPO lus : ${nbDoutes} valeur(s) à vérifier (en orange)` : `${nb} câble(s) MPO lus`, nbDoutes ? 'info' : 'success');
     } catch (e) {
       showToast(errMsg(e, 'Lecture des captures impossible'), 'error');
     } finally {
@@ -241,7 +282,7 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
           <p className={`text-xs rounded-lg px-3 py-2 border ${lecture.length ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-300 text-amber-900'}`}>
             {lecture.length
               ? `Lu dans le PDF : ${lecture.join(', ')}.`
-              : 'Les chiffres de ce PDF n’ont pas pu être lus : saisissez le tableau Workload et les câbles MPO, et ajoutez les captures des Hub Box (étape 4).'}
+              : 'Les chiffres de ce PDF n’ont pas pu être lus : saisissez le tableau Workload et les câbles MPO, et ajoutez des captures d’écran du schéma (étape 3) et des Hub Box (étape 4).'}
           </p>
         )}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -287,7 +328,7 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
         {etape(
           3,
           'Câbles feeder MPO (schéma de splicing)',
-          'Pour chaque câble : la longueur mesurée (ex. « 383M ») et le câble MPO 12FO utilisé (ex. « 400m »). Les X-Box sont nommées selon les Hub Box qu’elles desservent, pas selon le plan. Les ciseaux coupent un câble en deux pour une jonction.',
+          'Pour chaque câble : la longueur mesurée (ex. « 383M ») et le câble MPO 12FO utilisé (ex. « 400m »). Rempli depuis le PDF quand il est lisible ; sinon ajoutez des captures du schéma ci-dessous. Les X-Box sont nommées selon les Hub Box qu’elles desservent, pas selon le plan. Les ciseaux coupent un câble en deux pour une jonction.',
         )}
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -302,7 +343,7 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
             </thead>
             <tbody>
               {feeder.map((f, i) => (
-                <tr key={i}>
+                <tr key={i} className={aValeur(f) && douteSegment(f) ? 'bg-orange-50' : ''}>
                   <td className="p-1">
                     <Input value={f.depuis} onChange={(e) => majFeeder(i, { depuis: e.target.value })} />
                   </td>
@@ -357,50 +398,43 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
           </p>
         ))}
 
+        <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+          <p className="text-sm font-bold text-slate-800">Plan flou ? Ajoutez des captures du schéma des câbles MPO</p>
+          <p className="text-xs text-slate-500">
+            Une capture d’écran du schéma de splicing, avec Airpon (PON) → X-BOX → les Hub Box qu’elle dessert (ex. X-BOX1 avec HUB BOX1 et HUB BOX2), « 337m » et « 400m MPO Cable-12FO » : tous les câbles de la
+            capture sont remplis d’un coup. Zoomez sur le schéma avant de capturer : des chiffres nets se lisent mieux. Les Hub Box sont reconnues sur l’image ; sinon choisissez la 1re Hub Box de la capture dans sa liste.
+          </p>
+          <ZoneCaptures
+            captures={capturesMpo}
+            auto
+            onHub={(i, hub) => setCapturesMpo((x) => x.map((y, k) => (k === i ? { ...y, hub } : y)))}
+            onRetirer={(i) => setCapturesMpo((x) => x.filter((_, k) => k !== i))}
+            onAjouter={ajouterCapturesMpo}
+            onAgrandir={setImage}
+          />
+          <Button size="sm" icon={<Wand2 className="w-3.5 h-3.5" />} onClick={lireMpo} disabled={!capturesMpo.length || !!busy}>
+            Lire les câbles MPO des captures
+          </Button>
+          {avertMpo.map((a) => (
+            <p key={a} className="text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2 flex gap-1.5">
+              <AlertTriangle className="w-4 h-4 shrink-0" /> {a}
+            </p>
+          ))}
+        </div>
+
         {/* 4. Hub Box */}
         {etape(
           4,
           'Câbles de distribution de chaque Hub Box',
           'Remplis depuis le PDF. Si le PDF n’est pas lisible : ajoutez une capture d’écran par Hub Box, les longueurs sont lues sur l’image. Vérifiez les cases orange.',
         )}
-        <div className="flex flex-wrap gap-2 items-start">
-          {captures.map((c, i) => (
-            <div key={c.url} className="border border-slate-200 rounded-lg p-1.5 w-36 text-xs">
-              <button type="button" onClick={() => setImage(c.url)} className="block w-full">
-                <img src={c.url} alt={`Capture ${i + 1}`} className="w-full h-20 object-contain bg-white" />
-              </button>
-              <div className="flex items-center gap-1 mt-1">
-                <Select
-                  value={c.hub}
-                  onChange={(e) => setCaptures((x) => x.map((y, k) => (k === i ? { ...y, hub: Number(e.target.value) } : y)))}
-                  className="!px-1 !py-0.5 text-xs flex-1"
-                >
-                  {Array.from({ length: 16 }, (_, k) => k + 1).map((h) => (
-                    <option key={h} value={h}>
-                      Hub {h}
-                    </option>
-                  ))}
-                </Select>
-                <button type="button" aria-label="Retirer" onClick={() => setCaptures((x) => x.filter((_, k) => k !== i))} className="text-slate-400 hover:text-red-600">
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ))}
-          <label className="w-36 h-[118px] border-2 border-dashed border-slate-300 rounded-lg flex flex-col items-center justify-center gap-1 text-xs text-slate-600 cursor-pointer hover:bg-slate-50">
-            <ImageIcon className="w-5 h-5" /> Ajouter des captures
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files) ajouterCaptures(e.target.files);
-                e.target.value = '';
-              }}
-            />
-          </label>
-        </div>
+        <ZoneCaptures
+          captures={captures}
+          onHub={(i, hub) => setCaptures((x) => x.map((y, k) => (k === i ? { ...y, hub } : y)))}
+          onRetirer={(i) => setCaptures((x) => x.filter((_, k) => k !== i))}
+          onAjouter={ajouterCaptures}
+          onAgrandir={setImage}
+        />
         <div className="flex flex-wrap gap-2">
           <Button size="sm" icon={<Wand2 className="w-3.5 h-3.5" />} onClick={lireCaptures} disabled={!captures.length || !!busy}>
             Lire les longueurs des captures
@@ -538,5 +572,60 @@ export function ImportDesign({ open, onClose, chantiers, chantierInitial }: { op
         </div>
       )}
     </Modal>
+  );
+}
+
+/** Vignettes des captures, une par Hub Box ou par schéma MPO, et bouton d'ajout. `auto` : « Hub auto » (lu sur l'image) */
+function ZoneCaptures({
+  captures,
+  auto = false,
+  onHub,
+  onRetirer,
+  onAjouter,
+  onAgrandir,
+}: {
+  captures: Capture[];
+  auto?: boolean;
+  onHub: (i: number, hub: number) => void;
+  onRetirer: (i: number) => void;
+  onAjouter: (fs: FileList) => void;
+  onAgrandir: (url: string) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-2 items-start">
+      {captures.map((c, i) => (
+        <div key={c.url} className="border border-slate-200 rounded-lg p-1.5 w-36 text-xs">
+          <button type="button" onClick={() => onAgrandir(c.url)} className="block w-full">
+            <img src={c.url} alt={`Capture ${i + 1}`} className="w-full h-20 object-contain bg-white" />
+          </button>
+          <div className="flex items-center gap-1 mt-1">
+            <Select value={c.hub} onChange={(e) => onHub(i, Number(e.target.value))} className="!px-1 !py-0.5 text-xs flex-1">
+              {auto && <option value={0}>Hub auto</option>}
+              {Array.from({ length: 16 }, (_, k) => k + 1).map((h) => (
+                <option key={h} value={h}>
+                  Hub {h}
+                </option>
+              ))}
+            </Select>
+            <button type="button" aria-label="Retirer" onClick={() => onRetirer(i)} className="text-slate-400 hover:text-red-600">
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      ))}
+      <label className="w-36 h-[118px] border-2 border-dashed border-slate-300 rounded-lg flex flex-col items-center justify-center gap-1 text-xs text-slate-600 cursor-pointer hover:bg-slate-50">
+        <ImageIcon className="w-5 h-5" /> Ajouter des captures
+        <input
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files) onAjouter(e.target.files);
+            e.target.value = '';
+          }}
+        />
+      </label>
+    </div>
   );
 }

@@ -6,21 +6,22 @@ import { lireEnteteHub, rangerLecture, type LectureHub, type MotLu } from './des
 
 const CDN = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 
-interface MotTesseract {
+export interface MotTesseract {
   text: string;
+  confidence?: number;
   bbox: { x0: number; y0: number; x1: number; y1: number };
 }
-interface WorkerTesseract {
+export interface WorkerTesseract {
   setParameters(p: Record<string, string>): Promise<unknown>;
   recognize(image: HTMLCanvasElement): Promise<{ data: { words?: MotTesseract[]; blocks?: { paragraphs: { lines: { words: MotTesseract[] }[] }[] }[] } }>;
   terminate(): Promise<unknown>;
 }
-interface TesseractGlobal {
+export interface TesseractGlobal {
   createWorker(langs: string, oem?: number, options?: Record<string, unknown>): Promise<WorkerTesseract>;
 }
 
 let chargement: Promise<TesseractGlobal> | null = null;
-function chargerTesseract(): Promise<TesseractGlobal> {
+export function chargerTesseract(): Promise<TesseractGlobal> {
   const w = window as unknown as { Tesseract?: TesseractGlobal };
   if (w.Tesseract) return Promise.resolve(w.Tesseract);
   chargement ??= new Promise<TesseractGlobal>((ok, ko) => {
@@ -37,12 +38,16 @@ function chargerTesseract(): Promise<TesseractGlobal> {
   return chargement;
 }
 
-async function imageVersCanvas(fichier: Blob): Promise<HTMLCanvasElement> {
+/**
+ * Image agrandie puis passée en noir et blanc. `encre` : on ne garde que le noir, le rouge et le
+ * bleu du plan (textes) et on efface le cyan des câbles, qui sinon traverse les chiffres.
+ */
+export async function imageVersCanvas(fichier: Blob, encre = false, facteur?: number): Promise<HTMLCanvasElement> {
   const bmp = await createImageBitmap(fichier);
-  const k = bmp.width > 2000 ? 1 : 3; // une grande capture n'a pas besoin d'être agrandie
+  const k = facteur ?? (bmp.width > 2000 ? 1 : 3); // une grande capture n'a pas besoin d'être agrandie
   const c = document.createElement('canvas');
-  c.width = bmp.width * k;
-  c.height = bmp.height * k;
+  c.width = Math.round(bmp.width * k);
+  c.height = Math.round(bmp.height * k);
   const ctx = c.getContext('2d', { willReadFrequently: true })!;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
@@ -54,8 +59,10 @@ async function imageVersCanvas(fichier: Blob): Promise<HTMLCanvasElement> {
   const img = ctx.getImageData(0, 0, c.width, c.height);
   const d = img.data;
   for (let i = 0; i < d.length; i += 4) {
-    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    const v = g > 170 ? 255 : 0;
+    const noir = encre
+      ? d[i + 1] < 160 && !(d[i + 1] - d[i] > 50 && d[i + 2] - d[i] > 50) // peu de vert, et pas cyan
+      : 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] <= 170;
+    const v = noir ? 0 : 255;
     d[i] = d[i + 1] = d[i + 2] = v;
     d[i + 3] = 255;
   }
@@ -63,7 +70,7 @@ async function imageVersCanvas(fichier: Blob): Promise<HTMLCanvasElement> {
   return c;
 }
 
-const motsDe = (data: Awaited<ReturnType<WorkerTesseract['recognize']>>['data']): MotTesseract[] =>
+export const motsDe = (data: Awaited<ReturnType<WorkerTesseract['recognize']>>['data']): MotTesseract[] =>
   data.words ?? (data.blocks ?? []).flatMap((b) => b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words)));
 
 export interface LectureCapture extends LectureHub {

@@ -110,7 +110,7 @@ export function ChantierDetail({
     endBox: chantier.endBoxPrevus,
     cableMpoM: chantier.cableMpoPrevuM,
     cableDistributionM: chantier.cableDistributionPrevuM,
-    scan: 0,
+    scan: 135,
   };
 
   // ─── Câbles ────────────────────────────────────────────────────────────────
@@ -295,7 +295,7 @@ export function ChantierDetail({
           <>
             {cables.length === 0 ? (
               <p className="text-sm text-slate-500 border border-dashed border-slate-300 rounded-xl p-4 text-center">
-                Aucun câble : importez le design de la zone (PDF et captures des Hub Box).
+                Aucun câble : importez le design de la zone (PDF, captures des câbles MPO et des Hub Box).
               </p>
             ) : (
               <>
